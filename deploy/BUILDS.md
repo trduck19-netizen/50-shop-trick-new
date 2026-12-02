@@ -36,3 +36,7 @@ Lưu ý kỹ thuật:
 ## 2026-12-02 ~19:40 VN — Nút SePay ở hộp mở khóa (commit cbb3aed)
 - Push `cbb3aed9863f3a763a03465c46c384a66ee9110d`: thêm nút "Thanh toán qua SePay" vào hộp xác nhận mở khóa (mọi gói: bài/danh mục/toàn trang/vé ngày đều qua hộp này) + hàm payGateway: gọi /api/unlock payment_method=sepay, hiện hộp kết quả với mã đơn, số tiền, SePay (VietQR), "Chờ thanh toán" và thông báo thử nghiệm; có nút "Mua ngay bằng ví" để mua luôn. Stub: đơn pending, chưa có QR/link thật, chưa webhook — cần khóa merchant thật mới thu tiền được.
 - Kiểm cú pháp: node --check cả 2 worker OK, client JS OK, smoke 39/39. Live: HTML khách có payGateway x2. Kiểm trực quan 2026-12-02 19:39-19:40 (trình duyệt đám mây): 5/5 PASS — hộp mở khóa đủ 3 nút, bấm SePay tạo đơn ord_90f42d8db6c3462bb13b 10.000đ, bài vẫn khóa (đúng stub), trang tài khoản + admin đều thấy đơn chờ.
+
+## 2026-12-02 ~20:10 VN — Sửa lỗi 500 ở POST /api/unlock/notice (lỗi do bản sửa EN gây ra)
+- Push (message "Fix TDZ crash in POST /api/unlock/notice"): đưa `const lang` lên đầu handler — trước đó 2 nhánh `return bad(lang ...)` nằm trước dòng khai báo `const lang` nên chạy vào là ReferenceError → 500 và lộ message nội bộ (F6). Phát hiện trong đợt rà soát bảo mật 2026-12-02 tối.
+- Kiểm live sau deploy: scope lạ trả 400 'Invalid unlock type.', bài không tồn tại trả 404 'Article not found.' (trước đó cả 2 đều 500). Smoke 39/39.

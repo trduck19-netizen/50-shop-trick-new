@@ -42,6 +42,15 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token_hash);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 
+-- Login brute-force protection (F1): one row per email/IP key per 15-min window.
+CREATE TABLE IF NOT EXISTS login_attempts (
+  key TEXT PRIMARY KEY,
+  count INTEGER NOT NULL DEFAULT 0,
+  window_start TEXT NOT NULL,
+  last_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_login_attempts_window ON login_attempts(window_start);
+
 -- ---------------------------------------------------------------- categories
 CREATE TABLE IF NOT EXISTS categories (
   id TEXT PRIMARY KEY,

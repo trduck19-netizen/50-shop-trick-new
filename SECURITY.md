@@ -11,9 +11,11 @@
 - **Giá và thời hạn lấy từ bảng `settings` phía server.** Client chỉ gửi
   `scope` / `scope_id` / `plan`; giá tiền, số ngày đọc và ngày hết hạn đều do
   Worker tính. Sửa giá trong DevTools không mua được rẻ hơn.
-- **Mật khẩu:** salt ngẫu nhiên 16 byte + SHA-256 qua WebCrypto, lưu dạng
-  `password_hash` + `password_salt`. Không có mật khẩu mặc định, không có
-  mật khẩu nào trong code hay `schema.sql`.
+- **Mật khẩu:** salt ngẫu nhiên 16 byte + **PBKDF2-HMAC-SHA256, 100.000
+  vòng** qua WebCrypto, lưu dạng `pbkdf2$100000$<hash>` + `password_salt`.
+  Hash cũ (SHA-256 một vòng) vẫn đăng nhập được và **tự đổi sang PBKDF2**
+  ngay lần đăng nhập thành công đầu tiên. Không có mật khẩu mặc định, không
+  có mật khẩu nào trong code hay `schema.sql`.
 - **Phiên đăng nhập:** token ngẫu nhiên 32 byte, chỉ lưu **SHA-256 hash**
   trong bảng `sessions`, cookie `HttpOnly; Secure; SameSite=Lax`. Phiên quản
   trị chỉ 24 giờ, phiên độc giả 30 ngày. Khóa tài khoản sẽ hủy toàn bộ phiên
@@ -50,9 +52,11 @@
 3. **Ảnh bài viết:** bản này dùng khối màu + chữ thay ảnh thật (đúng quy tắc
    "không ảnh AI, không ảnh stock"). Bản production nên đưa ảnh nguồn thật
    lên **R2** và phục vụ qua link có thời hạn / chống hotlink.
-4. **Chưa có rate limiting trong code.** Nên bật Cloudflare **WAF + Rate
-   Limiting** cho `/api/auth/*` (chống dò mật khẩu) và **Turnstile** cho form
-   đăng ký/đăng nhập trước khi mở công khai.
+4. **Rate limiting đăng nhập (từ 2026-12-02):** sai quá **5 lần / 15 phút**
+   theo email hoặc IP thì khóa 15 phút, trả 429 kèm số phút chờ; số lần sai
+   lưu trong bảng `login_attempts` (D1). Đăng nhập đúng xóa bộ đếm của email
+   đó. Vẫn nên bật thêm Cloudflare **WAF + Rate Limiting** ở biên và
+   **Turnstile** cho form đăng ký/đăng nhập trước khi mở công khai.
 5. **Chưa có kiểm thử trình duyệt thật.** Code đã qua `node --check` và
    smoke test 39 case với SQLite, nhưng chưa mở bằng trình duyệt để bấm
    từng nút (đăng nhập, bảng thông báo, mua, hết hạn). Cần một vòng kiểm

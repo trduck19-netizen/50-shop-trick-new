@@ -142,5 +142,29 @@ check('customer HTML serves', r.status === 200 && r.text.includes('Shop Trick') 
 r = await call(admin, 'GET', '/');
 check('admin HTML serves', r.status === 200 && r.text.includes('Shop Trick') && r.text.includes('API Key'));
 
+// 9. login hardening: legacy hash migrates to PBKDF2; 5 failures -> 429
+const legacySalt = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+const legacyHash = createHash('sha256').update(legacySalt + ':' + 'matkhau-cu-123').digest('hex');
+db.prepare("INSERT INTO users (id, email, password_hash, password_salt, display_name, role, status, wallet_balance, created_at, updated_at) VALUES ('usr_legacy', 'cu@test.vn', ?, ?, 'Cu', 'reader', 'active', 0, '2026-12-02T00:00:00Z', '2026-12-02T00:00:00Z')").run(legacyHash, legacySalt);
+r = await call(customer, 'POST', '/api/auth/login', { email: 'cu@test.vn', password: 'matkhau-cu-123' });
+check('legacy SHA-256 hash still logs in', r.status === 200 && r.data.ok, JSON.stringify(r.data));
+const migrated = db.prepare('SELECT password_hash FROM users WHERE email=?').get('cu@test.vn');
+check('legacy hash migrated to PBKDF2', migrated.password_hash.startsWith('pbkdf2$100000$'), migrated.password_hash.slice(0, 20));
+r = await call(customer, 'POST', '/api/auth/login', { email: 'cu@test.vn', password: 'matkhau-cu-123' });
+check('migrated PBKDF2 hash logs in again', r.status === 200 && r.data.ok);
+r = await call(customer, 'POST', '/api/auth/register', { email: 'khoa@test.vn', password: 'matkhau123', display_name: 'Khoa' });
+check('rate-limit test user registered', r.status === 201);
+for (let i = 0; i < 5; i++) {
+  r = await call(customer, 'POST', '/api/auth/login', { email: 'khoa@test.vn', password: 'sai-' + i });
+  check('rate-limit failure ' + (i + 1) + ' returns 401', r.status === 401, 'status=' + r.status);
+}
+r = await call(customer, 'POST', '/api/auth/login', { email: 'khoa@test.vn', password: 'matkhau123' });
+check('6th attempt (correct password) returns 429 while locked', r.status === 429, 'status=' + r.status + ' ' + JSON.stringify(r.data));
+r = await call(customer, 'POST', '/api/auth/login', { email: 'khoa@test.vn', password: 'sai-nua' });
+check('further wrong attempt while locked returns 429', r.status === 429);
+db.prepare("UPDATE login_attempts SET window_start = ? WHERE key = 'email:khoa@test.vn'").run(new Date(Date.now() - 16 * 60 * 1000).toISOString());
+r = await call(customer, 'POST', '/api/auth/login', { email: 'khoa@test.vn', password: 'matkhau123' });
+check('login works again after window expires', r.status === 200 && r.data.ok, JSON.stringify(r.data));
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

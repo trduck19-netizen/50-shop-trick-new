@@ -40,7 +40,79 @@ function randomSalt() {
   crypto.getRandomValues(bytes);
   return [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
 }
-async function hashPassword(password, salt) { return sha256Hex(salt + ':' + password); }
+async function hashPassword(password, salt) {
+  return 'pbkdf2$' + PBKDF2_ITERATIONS + '$' + await pbkdf2Hex(password, salt, PBKDF2_ITERATIONS);
+}
+
+// ---- login hardening: PBKDF2 passwords + brute-force rate limiting ----
+const PBKDF2_ITERATIONS = 100000;
+const LOGIN_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_LIMIT_MAX = 5;
+function hexToBytes(hex) { const h = String(hex || ''); const out = new Uint8Array(Math.floor(h.length / 2)); for (let i = 0; i < out.length; i++) out[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16) || 0; return out; }
+function bytesToHex(bytes) { return [...new Uint8Array(bytes)].map(b => b.toString(16).padStart(2, '0')).join(''); }
+async function pbkdf2Hex(password, saltHex, iterations) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: hexToBytes(saltHex), iterations: iterations || PBKDF2_ITERATIONS, hash: 'SHA-256' }, key, 256);
+  return bytesToHex(bits);
+}
+async function hashPasswordLegacy(password, salt) { return sha256Hex(salt + ':' + password); }
+function timingSafeEqualHex(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+async function verifyPassword(password, user) {
+  const stored = user.password_hash || '';
+  if (stored.startsWith('pbkdf2$')) {
+    const parts = stored.split('$');
+    const iterations = parseInt(parts[1] || '', 10);
+    if (parts.length !== 3 || !Number.isFinite(iterations) || iterations <= 0) return { ok: false, legacy: false, needsUpgrade: false };
+    const derived = await pbkdf2Hex(password, user.password_salt, iterations);
+    return { ok: timingSafeEqualHex(derived, parts[2]), legacy: false, needsUpgrade: iterations !== PBKDF2_ITERATIONS };
+  }
+  const legacy = await hashPasswordLegacy(password, user.password_salt);
+  return { ok: timingSafeEqualHex(legacy, stored), legacy: true, needsUpgrade: true };
+}
+async function migratePasswordHash(env, user, password) {
+  const salt = randomSalt();
+  const hash = await hashPassword(password, salt);
+  await env.DB.prepare('UPDATE users SET password_hash = ?, password_salt = ?, updated_at = ? WHERE id = ?').bind(hash, salt, nowISO(), user.id).run();
+}
+function rateLimitIp(request) { return request.headers.get('CF-Connecting-IP') || ''; }
+function loginLimitKeys(email, ip) {
+  const keys = ['email:' + String(email || '').toLowerCase()];
+  if (ip) keys.push('ip:' + ip);
+  return keys;
+}
+async function loginLimitWaitMin(env, email, ip) {
+  const now = Date.now();
+  for (const key of loginLimitKeys(email, ip)) {
+    const row = await env.DB.prepare('SELECT count, window_start FROM login_attempts WHERE key = ?').bind(key).first();
+    if (!row) continue;
+    const start = new Date(row.window_start).getTime();
+    if (Number.isFinite(start) && now - start < LOGIN_LIMIT_WINDOW_MS && (row.count || 0) >= LOGIN_LIMIT_MAX) {
+      return Math.max(1, Math.ceil((start + LOGIN_LIMIT_WINDOW_MS - now) / 60000));
+    }
+  }
+  return 0;
+}
+async function recordLoginFailure(env, email, ip) {
+  const now = nowISO();
+  for (const key of loginLimitKeys(email, ip)) {
+    const row = await env.DB.prepare('SELECT count, window_start FROM login_attempts WHERE key = ?').bind(key).first();
+    const start = row ? new Date(row.window_start).getTime() : NaN;
+    if (!row || !Number.isFinite(start) || Date.now() - start >= LOGIN_LIMIT_WINDOW_MS) {
+      await env.DB.prepare('INSERT OR REPLACE INTO login_attempts (key, count, window_start, last_at) VALUES (?, 1, ?, ?)').bind(key, now, now).run();
+    } else {
+      await env.DB.prepare('UPDATE login_attempts SET count = count + 1, last_at = ? WHERE key = ?').bind(now, key).run();
+    }
+  }
+}
+async function clearLoginFailures(env, email) {
+  await env.DB.prepare('DELETE FROM login_attempts WHERE key = ?').bind('email:' + String(email || '').toLowerCase()).run();
+}
+
 function escapeHtml(s) {
   return String(s == null ? '' : s)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -186,11 +258,23 @@ async function handleAdminApi(env, request, url, ctx) {
     const body = await readJson(request);
     const email = String(body.email || '').trim().toLowerCase();
     const password = String(body.password || '');
+    const ip = rateLimitIp(request);
+    const waitMin = await loginLimitWaitMin(env, email, ip).catch(() => 0);
+    if (waitMin > 0) return bad('Đăng nhập sai quá nhiều lần. Vui lòng thử lại sau ' + waitMin + ' phút.', 429);
     const user = await env.DB.prepare('SELECT * FROM users WHERE email = ? AND role = ?').bind(email, 'admin').first();
-    if (!user) return bad('Email hoặc mật khẩu không đúng.', 401);
+    if (!user) {
+      await hashPassword('__dummy__' + email, '00'.repeat(16)).catch(() => {});
+      await recordLoginFailure(env, email, ip).catch(() => {});
+      return bad('Email hoặc mật khẩu không đúng.', 401);
+    }
     if (user.status === 'locked') return bad('Tài khoản quản trị đã bị khóa.', 403);
-    const hash = await hashPassword(password, user.password_salt);
-    if (hash !== user.password_hash) return bad('Email hoặc mật khẩu không đúng.', 401);
+    const check = await verifyPassword(password, user);
+    if (!check.ok) {
+      await recordLoginFailure(env, email, ip).catch(() => {});
+      return bad('Email hoặc mật khẩu không đúng.', 401);
+    }
+    if (check.legacy || check.needsUpgrade) await migratePasswordHash(env, user, password).catch(() => {});
+    await clearLoginFailures(env, email).catch(() => {});
     const s = await createSession(env, user, request);
     return json({ ok: true, user: { id: user.id, email: user.email, display_name: user.display_name, role: user.role } }, 200, { 'Set-Cookie': sessionCookie(s.token, s.expiresAt) });
   }
