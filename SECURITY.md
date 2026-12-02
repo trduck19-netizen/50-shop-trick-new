@@ -87,6 +87,38 @@
 - **F6 — Lỗi 500 chung:** không còn lộ `e.message` cho client; lỗi thật
   chỉ ghi bằng `console.error` phía server, client chỉ nhận
   `Lỗi máy chủ. Vui lòng thử lại sau.` + `code: internal_error`.
+- **F4 — CSRF:** mọi POST/PUT/DELETE đều kiểm tra `Origin`/`Referer` phải
+  trùng origin của chính trang (trình duyệt luôn gửi Origin khi POST);
+  request không có Origin (curl, API key) vẫn chạy bình thường. Đây là lớp
+  thứ hai sau cookie `SameSite=Lax`.
+- **F8 — IP allowlist fail-closed:** khi key có giới hạn IP mà không xác
+  định được IP thì chặn; chỉ tin `CF-Connecting-IP`, không dùng
+  `X-Forwarded-For` (client tự đặt được).
+- **F9 — Quản lý API key:** tạo/xoay/thu hồi/xóa key chỉ cho phiên đăng
+  nhập bằng mật khẩu; API key (kể cả `admin:full`) chỉ còn được xem danh
+  sách và nhật ký, không tự tạo key sống sót được nữa.
+- **F11 — Phiên:** đăng nhập mới hủy mọi phiên cũ của cùng tài khoản (1
+  phiên/tài khoản — đăng nhập máy khác sẽ đẩy phiên cũ ra, đồng thời chống
+  chia sẻ tài khoản trả phí); phiên hết hạn được xóa khi đăng nhập và khi
+  gặp lại, không còn nằm mãi trong bảng `sessions`.
+- **F13 — Free-claim:** lấy suất đọc miễn phí bằng 1 câu `UPDATE` có điều
+  kiện (`free_articles_used < giới hạn`) và kiểm tra số dòng bị đổi, 2 lần
+  gọi song song không thể vượt giới hạn tháng.
+- **F14 — Cài đặt:** `recommended_count` bắt 1–10 trong nhánh số (trước đây
+  nhánh này không bao giờ chạy tới); chỉ key trong allowlist mới được ghi
+  vào bảng `settings`, key lạ bị bỏ qua.
+- **F15 — Lặt vặt:** `parseCookies` không còn crash với cookie hỏng (bỏ qua
+  phần lỗi thay vì 500); `view_count` chỉ đếm 1 lần/trình duyệt/ngày (cookie
+  `stn_viewed`); tạo admin lần đầu dùng `INSERT ... WHERE NOT EXISTS` nên 2
+  lần gọi cùng lúc không tạo được 2 admin; `compatibility_date` lên
+  2026-11-01; bật Workers Observability (logs). Lần đăng nhập sai đã được
+  ghi trong bảng `login_attempts` từ đợt F1.
+
+## Còn lại — chưa làm
+
+- **F12 — Đăng ký chưa xác minh email / chưa có CAPTCHA:** cần dịch vụ gửi
+  email và khóa Turnstile (Cloudflare) — Wilson cần tạo khóa Turnstile và
+  chọn dịch vụ gửi email trước khi làm; không làm trong đợt này.
 
 ## Checklist trước ngày bán chính thức
 

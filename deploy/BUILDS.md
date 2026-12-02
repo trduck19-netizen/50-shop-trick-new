@@ -47,3 +47,10 @@ Lưu ý kỹ thuật:
 - Đăng nhập sai quá 5 lần/15 phút (theo email hoặc IP, chỉ CF-Connecting-IP) → 429 kèm số phút chờ; đăng nhập đúng xóa bộ đếm email. Áp dụng cả độc giả và admin.
 - Smoke 51/51 (thêm 12 case: migrate hash cũ, khóa 5 lần, hết cửa sổ 15 phút).
 - Kiểm live: đăng ký + đăng nhập OK; D1 ghi hash `pbkdf2$100000$...` (dài 78); 5 lần sai → 401, lần thứ 6 (đúng mật khẩu) → 429 'sau 15 phút'; login_attempts count=5.
+
+## 2026-12-02 ~20:55 VN — F3 chống mua trùng + F5 security headers + F6 lỗi 500 chung
+- `doUnlock` kiểm tra quyền đọc còn hiệu lực trước khi trừ tiền/tạo đơn (bài/mục/gói tháng/vé ngày theo đúng phạm vi), trả `already_unlocked` không trừ tiền; nút mua bị khóa trong lúc gọi API + toast 'đã mở khóa rồi' nếu mua trùng.
+- Mọi phản hồi HTML + API đều có CSP (frame-ancestors 'none'), X-Frame-Options DENY, nosniff, Referrer-Policy, Permissions-Policy.
+- Lỗi 500 trả thông báo chung + code internal_error, lỗi thật chỉ ghi console.error phía server.
+- Smoke 61/61 (thêm 10 case: mua trùng ví/cổng, headers, 500 chung).
+- Kiểm live: headers đủ cả 2 trang; tài khoản test f3-test-20261202 mua art-03 lần 1 trừ 5.000đ (100k→95k), lần 2 ví vẫn 95k + already_unlocked, SePay mua lại cũng already_unlocked; cookie hỏng trả 500 chung, không lộ chi tiết nội bộ.

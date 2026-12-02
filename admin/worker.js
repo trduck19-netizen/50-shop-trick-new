@@ -138,7 +138,11 @@ function parseCookies(request) {
   const header = request.headers.get('Cookie') || '';
   for (const part of header.split(';')) {
     const i = part.indexOf('=');
-    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    if (i > 0) {
+      let v = part.slice(i + 1).trim();
+      try { v = decodeURIComponent(v); } catch { /* malformed cookie: keep raw value */ }
+      out[part.slice(0, i).trim()] = v;
+    }
   }
   return out;
 }
@@ -162,7 +166,10 @@ async function getSessionAdmin(env, request) {
     'SELECT s.expires_at AS exp, u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND u.role = ?'
   ).bind(tokenHash, 'admin').first();
   if (!row) return null;
-  if (new Date(row.exp).getTime() <= Date.now()) return null;
+  if (new Date(row.exp).getTime() <= Date.now()) {
+    await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(tokenHash).run().catch(() => {});
+    return null;
+  }
   if (row.status === 'locked') return null;
   return row;
 }
@@ -178,8 +185,9 @@ async function getApiKeyAuth(env, request) {
   if (!scopes.includes('admin:full') && !scopes.includes('*')) return null;
   if (row.ip_allowlist) {
     const allowed = row.ip_allowlist.split(',').map(s => s.trim()).filter(Boolean);
-    const ip = clientIp(request);
-    if (allowed.length && ip && !allowed.includes(ip)) return null;
+    // F8: fail closed — trust only CF-Connecting-IP (X-Forwarded-For is client-set).
+    const ip = request.headers.get('CF-Connecting-IP') || '';
+    if (allowed.length && (!ip || !allowed.includes(ip))) return null;
   }
   return row;
 }
@@ -210,6 +218,9 @@ async function createSession(env, user, request) {
   await env.DB.prepare(
     'INSERT INTO sessions (id, user_id, token_hash, expires_at, user_agent, created_at) VALUES (?, ?, ?, ?, ?, ?)'
   ).bind(uid('ses'), user.id, tokenHash, expiresAt, request.headers.get('User-Agent') || '', nowISO()).run();
+  // F11: one live session per account + drop expired sessions.
+  await env.DB.prepare('DELETE FROM sessions WHERE expires_at <= ?').bind(nowISO()).run();
+  await env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').bind(user.id, tokenHash).run();
   return { token, expiresAt };
 }
 async function getSettingsMap(env) {
@@ -229,11 +240,27 @@ const NUMERIC_SETTINGS = new Set([
 const FLAG_SETTINGS = new Set([
   'popup_enabled', 'popup_show_price', 'popup_show_days', 'popup_show_expiry', 'popup_show_warning',
 ]);
+const ALLOWED_SETTINGS = new Set([...NUMERIC_SETTINGS, ...FLAG_SETTINGS, 'site_name_vi', 'site_name_en']);
 
 // ------------------------------------------------------------------ admin API
+
+// F4: CSRF defense-in-depth (SameSite=Lax is the first layer). Browsers always
+// send Origin on POST; a foreign Origin/Referer is rejected. Requests without
+// either header (curl, API keys) are allowed — they carry no ambient cookie auth.
+function csrfOriginOk(request) {
+  const self = new URL(request.url).origin;
+  const origin = request.headers.get('Origin') || '';
+  if (origin) return origin === self;
+  const referer = request.headers.get('Referer') || '';
+  if (referer) { try { return new URL(referer).origin === self; } catch { return false; } }
+  return true;
+}
 async function handleAdminApi(env, request, url, ctx) {
   const path = url.pathname;
   const method = request.method;
+  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS' && !csrfOriginOk(request)) {
+    return bad('Yêu cầu bị chặn: nguồn gốc không hợp lệ.', 403);
+  }
 
   if (path === '/api/admin/health' && method === 'GET') return json({ ok: true, service: 'shop-trick-new-admin', time: nowISO() });
 
@@ -255,9 +282,12 @@ async function handleAdminApi(env, request, url, ctx) {
     const hash = await hashPassword(password, salt);
     const now = nowISO();
     const userId = uid('usr');
-    await env.DB.prepare(
-      "INSERT INTO users (id, email, password_hash, password_salt, display_name, role, status, wallet_balance, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'admin', 'active', 0, ?, ?)"
+    // F15: conditional INSERT closes the double-setup race (two concurrent
+    // setup calls can no longer both create an admin).
+    const ins = await env.DB.prepare(
+      "INSERT INTO users (id, email, password_hash, password_salt, display_name, role, status, wallet_balance, created_at, updated_at) SELECT ?, ?, ?, ?, ?, 'admin', 'active', 0, ?, ? WHERE NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin')"
     ).bind(userId, email, hash, salt, String(body.display_name || 'Quản trị').slice(0, 80), now, now).run();
+    if (!ins.meta || ins.meta.changes === 0) return bad('Tài khoản quản trị đã tồn tại. Không thể tạo thêm bằng cách này.', 403);
     return json({ ok: true, message: 'Đã tạo tài khoản quản trị. Hãy đăng nhập ngay và đổi mật khẩu định kỳ.' }, 201);
   }
 
@@ -448,18 +478,15 @@ async function handleAdminApi(env, request, url, ctx) {
     const now = nowISO();
     const stmts = [];
     for (const [key, raw] of Object.entries(incoming)) {
-      if (!/^[a-z0-9_]+$/.test(key)) continue;
+      if (!/^[a-z0-9_]+$/.test(key) || !ALLOWED_SETTINGS.has(key)) continue;
       let value = String(raw);
       if (NUMERIC_SETTINGS.has(key)) {
         const n = parseInt(value, 10);
         if (!Number.isFinite(n) || n < 0) return bad('Giá trị không hợp lệ cho ' + key + '.');
+        if (key === 'recommended_count' && (n < 1 || n > 10)) return bad('Số bài đề cử phải từ 1 đến 10.');
         value = String(n);
       } else if (FLAG_SETTINGS.has(key)) {
         value = (value === '1' || value === 'true' || value === true) ? '1' : '0';
-      } else if (key === 'recommended_count') {
-        const n = parseInt(value, 10);
-        if (!Number.isFinite(n) || n < 1 || n > 10) return bad('Số bài đề cử phải từ 1 đến 10.');
-        value = String(n);
       }
       stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at').bind(key, value, now));
     }
@@ -515,6 +542,7 @@ async function handleAdminApi(env, request, url, ctx) {
     return json({ ok: true, items: rows.results || [] });
   }
   if (path === '/api/admin/api-keys' && method === 'POST') {
+    if (auth.apiKey) return bad('Quản lý API key chỉ dùng được khi đăng nhập bằng mật khẩu quản trị.', 403);
     const body = await readJson(request);
     const name = String(body.name || '').trim().slice(0, 80);
     if (!name) return bad('Thiếu tên khóa.');
@@ -535,6 +563,7 @@ async function handleAdminApi(env, request, url, ctx) {
   }
   const keyMatch = path.match(/^\/api\/admin\/api-keys\/([a-z0-9_-]+)\/(revoke|rotate|logs)$/);
   if (keyMatch && method === 'POST' && (keyMatch[2] === 'revoke' || keyMatch[2] === 'rotate')) {
+    if (auth.apiKey) return bad('Quản lý API key chỉ dùng được khi đăng nhập bằng mật khẩu quản trị.', 403);
     const id = keyMatch[1];
     const action = keyMatch[2];
     const row = await env.DB.prepare('SELECT * FROM api_keys WHERE id = ?').bind(id).first();
@@ -558,6 +587,7 @@ async function handleAdminApi(env, request, url, ctx) {
   }
   const keyDelMatch = path.match(/^\/api\/admin\/api-keys\/([a-z0-9_-]+)$/);
   if (keyDelMatch && method === 'DELETE') {
+    if (auth.apiKey) return bad('Quản lý API key chỉ dùng được khi đăng nhập bằng mật khẩu quản trị.', 403);
     await env.DB.batch([
       env.DB.prepare('DELETE FROM api_key_logs WHERE key_id = ?').bind(keyDelMatch[1]),
       env.DB.prepare('DELETE FROM api_keys WHERE id = ?').bind(keyDelMatch[1]),

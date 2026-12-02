@@ -138,7 +138,11 @@ function parseCookies(request) {
   const header = request.headers.get('Cookie') || '';
   for (const part of header.split(';')) {
     const i = part.indexOf('=');
-    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    if (i > 0) {
+      let v = part.slice(i + 1).trim();
+      try { v = decodeURIComponent(v); } catch { /* malformed cookie: keep raw value */ }
+      out[part.slice(0, i).trim()] = v;
+    }
   }
   return out;
 }
@@ -224,7 +228,10 @@ async function getSessionUser(env, request) {
     'SELECT s.expires_at AS exp, u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?'
   ).bind(tokenHash).first();
   if (!row) return null;
-  if (new Date(row.exp).getTime() <= Date.now()) return null;
+  if (new Date(row.exp).getTime() <= Date.now()) {
+    await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(tokenHash).run().catch(() => {});
+    return null;
+  }
   if (row.status === 'locked') return null;
   return row;
 }
@@ -235,6 +242,9 @@ async function createSession(env, user, request) {
   await env.DB.prepare(
     'INSERT INTO sessions (id, user_id, token_hash, expires_at, user_agent, created_at) VALUES (?, ?, ?, ?, ?, ?)'
   ).bind(uid('ses'), user.id, tokenHash, expiresAt, request.headers.get('User-Agent') || '', nowISO()).run();
+  // F11: one live session per account + drop expired sessions.
+  await env.DB.prepare('DELETE FROM sessions WHERE expires_at <= ?').bind(nowISO()).run();
+  await env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').bind(user.id, tokenHash).run();
   return { token, expiresAt };
 }
 function publicUser(u) {
@@ -420,13 +430,19 @@ async function listArticles(env, url, user, settings) {
   return json({ ok: true, items, lang });
 }
 
-async function articleDetail(env, slug, url, user, settings) {
+async function articleDetail(env, slug, url, user, settings, request) {
   const lang = url.searchParams.get('lang') === 'en' ? 'en' : 'vi';
   const row = await env.DB.prepare(
     "SELECT a.*, t.title, t.excerpt, t.content, c.slug AS category_slug, c.name_vi AS cat_vi, c.name_en AS cat_en FROM articles a JOIN article_translations t ON t.article_id = a.id AND t.lang = ? JOIN categories c ON c.id = a.category_id WHERE a.slug = ? AND a.status = 'published'"
   ).bind(lang, slug).first();
   if (!row) return bad(lang === 'en' ? 'Article not found.' : 'Không tìm thấy bài viết.', 404);
-  await env.DB.prepare('UPDATE articles SET view_count = view_count + 1 WHERE id = ?').bind(row.id).run();
+  // F15: count a view once per browser per day (cookie dedupe), not on every load.
+  const viewedRaw = parseCookies(request)['stn_viewed'] || '';
+  const viewed = viewedRaw.split(',').map(s => s.trim()).filter(Boolean);
+  const counted = !viewed.includes(row.slug);
+  if (counted) await env.DB.prepare('UPDATE articles SET view_count = view_count + 1 WHERE id = ?').bind(row.id).run();
+  const viewHeaders = {};
+  if (counted) viewHeaders['Set-Cookie'] = 'stn_viewed=' + [...viewed.slice(-49), row.slug].join(',') + '; Path=/; SameSite=Lax; Max-Age=86400';
   let unlocked = false, entitlement = null;
   if (user) {
     const e = await findValidEntitlement(env, user.id, row);
@@ -444,7 +460,7 @@ async function articleDetail(env, slug, url, user, settings) {
       is_featured: !!row.is_featured, is_hot: !!row.is_hot, is_recommended: !!row.is_recommended,
       price_type: row.price_type,
       price: row.price_type === 'indepth' ? settings.priceArticleIndepth : settings.priceArticleRegular,
-      published_at: row.published_at, view_count: row.view_count + 1,
+      published_at: row.published_at, view_count: row.view_count + (counted ? 1 : 0),
     },
     unlocked,
     entitlement: entitlement ? { scope: entitlement.scope, expires_at: entitlement.expires_at, days_remaining: daysRemaining(entitlement.expires_at) } : null,
@@ -457,12 +473,27 @@ async function articleDetail(env, slug, url, user, settings) {
       show_days: settings.popupShowDays, show_expiry: settings.popupShowExpiry,
       show_warning: settings.popupShowWarning,
     },
-  });
+  }, 200, viewHeaders);
 }
 
+
+// F4: CSRF defense-in-depth (SameSite=Lax is the first layer). Browsers always
+// send Origin on POST; a foreign Origin/Referer is rejected. Requests without
+// either header (curl, API keys) are allowed — they carry no ambient cookie auth.
+function csrfOriginOk(request) {
+  const self = new URL(request.url).origin;
+  const origin = request.headers.get('Origin') || '';
+  if (origin) return origin === self;
+  const referer = request.headers.get('Referer') || '';
+  if (referer) { try { return new URL(referer).origin === self; } catch { return false; } }
+  return true;
+}
 async function handleApi(env, request, url, settings) {
   const path = url.pathname;
   const method = request.method;
+  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS' && !csrfOriginOk(request)) {
+    return bad('Yêu cầu bị chặn: nguồn gốc không hợp lệ.', 403);
+  }
 
   if (path === '/api/health' && method === 'GET') return json({ ok: true, service: 'shop-trick-new-customer', time: nowISO() });
   if (path === '/api/settings/public' && method === 'GET') return json({ ok: true, settings: publicSettings(settings) });
@@ -480,7 +511,7 @@ async function handleApi(env, request, url, settings) {
   const detailMatch = path.match(/^\/api\/articles\/([a-z0-9-]+)$/);
   if (detailMatch && method === 'GET') {
     const user = await getSessionUser(env, request);
-    return articleDetail(env, detailMatch[1], url, user, settings);
+    return articleDetail(env, detailMatch[1], url, user, settings, request);
   }
   const freeMatch = path.match(/^\/api\/articles\/([a-z0-9-]+)\/free-claim$/);
   if (freeMatch && method === 'POST') {
@@ -498,13 +529,24 @@ async function handleApi(env, request, url, settings) {
     }
     const already = await findValidEntitlement(env, user.id, row);
     if (already) return json({ ok: true, already_unlocked: true });
+    // F13: claim the slot with ONE conditional UPDATE and check affected rows,
+    // so two parallel claims can never push the counter past the monthly limit.
     const now = nowISO();
+    let claimed;
+    if (fresh.free_articles_month === mk) {
+      claimed = await env.DB.prepare('UPDATE users SET free_articles_used = free_articles_used + 1, updated_at = ? WHERE id = ? AND free_articles_month = ? AND free_articles_used < ?').bind(now, user.id, mk, settings.freeArticlesPerMonth).run();
+    } else {
+      claimed = await env.DB.prepare('UPDATE users SET free_articles_used = 1, free_articles_month = ?, updated_at = ? WHERE id = ? AND (free_articles_month IS NULL OR free_articles_month != ?)').bind(mk, now, user.id, mk).run();
+      if (!claimed.meta || claimed.meta.changes === 0) {
+        claimed = await env.DB.prepare('UPDATE users SET free_articles_used = free_articles_used + 1, updated_at = ? WHERE id = ? AND free_articles_month = ? AND free_articles_used < ?').bind(now, user.id, mk, settings.freeArticlesPerMonth).run();
+      }
+    }
+    if (!claimed.meta || claimed.meta.changes === 0) {
+      return json({ ok: false, error: lang === 'en' ? 'You have used all ' + settings.freeArticlesPerMonth + ' free reads this month.' : 'Bạn đã dùng hết ' + settings.freeArticlesPerMonth + ' bài đọc miễn phí trong tháng này.' }, 402);
+    }
     const expiresAt = addMs(now, settings.durationArticleDays * 86400000);
     const entId = uid('ent');
-    await env.DB.batch([
-      env.DB.prepare('UPDATE users SET free_articles_used = ?, free_articles_month = ?, updated_at = ? WHERE id = ?').bind(used + 1, mk, now, user.id),
-      env.DB.prepare('INSERT INTO entitlements (id, user_id, scope, scope_id, price_paid, payment_method, starts_at, expires_at, order_id, created_at) VALUES (?, ?, ?, ?, 0, ?, ?, ?, NULL, ?)').bind(entId, user.id, 'article', row.id, 'free', now, expiresAt, now),
-    ]);
+    await env.DB.prepare('INSERT INTO entitlements (id, user_id, scope, scope_id, price_paid, payment_method, starts_at, expires_at, order_id, created_at) VALUES (?, ?, ?, ?, 0, ?, ?, ?, NULL, ?)').bind(entId, user.id, 'article', row.id, 'free', now, expiresAt, now).run();
     return json({ ok: true, entitlement: { id: entId, scope: 'article', scope_id: row.id, expires_at: expiresAt }, free_remaining: settings.freeArticlesPerMonth - used - 1 });
   }
 
