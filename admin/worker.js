@@ -546,8 +546,8 @@ const ADMIN_BODY = `
     <p style="color:var(--muted)">Cổng đăng nhập quản trị. Phiên quản trị chỉ có hiệu lực 24 giờ.</p>
     <div id="setupBox" hidden>
       <div class="notice"><b>Chưa có tài khoản quản trị.</b> Hãy tạo tài khoản quản trị đầu tiên (mật khẩu ít nhất 10 ký tự). Bước này chỉ hoạt động khi chưa có admin nào.</div>
-      <div class="field"><label>Email quản trị</label><input id="setupEmail" type="email" placeholder="admin@shoptricknew.vn"></div>
-      <div class="field"><label>Mật khẩu</label><input id="setupPass" type="password" placeholder="Ít nhất 10 ký tự"></div>
+      <div class="field"><label>Email quản trị</label><input id="setupEmail" type="email" autocomplete="email" placeholder="admin@shoptricknew.vn"></div>
+      <div class="field"><label>Mật khẩu</label><input id="setupPass" type="password" autocomplete="new-password" placeholder="Ít nhất 10 ký tự"></div>
       <button class="btn" onclick="doSetup()">Tạo tài khoản quản trị</button>
     </div>
     <div id="loginBox">
@@ -661,6 +661,13 @@ function toast(m) { var el = document.getElementById('toast'); el.textContent = 
 function api(p, o) { o = o || {}; o.headers = o.headers || {}; o.headers['Content-Type'] = 'application/json'; return fetch(p, o).then(function (r) { return r.json(); }); }
 function openModal(h) { document.getElementById('modalBox').innerHTML = h; document.getElementById('modalBack').classList.add('open'); }
 function closeModal() { document.getElementById('modalBack').classList.remove('open'); }
+var confirmCb = null;
+function confirmModal(msg, yesLabel, cb) {
+  confirmCb = cb;
+  openModal('<h2>Xác nhận</h2><p>' + esc(msg) + '</p><div style="margin-top:14px;text-align:right"><button class="btn secondary" onclick="closeModal()">Hủy</button> <button class="btn danger" id="confirmYesBtn">' + esc(yesLabel || 'Đồng ý') + '</button></div>');
+  document.getElementById('confirmYesBtn').onclick = function () { closeModal(); var f = confirmCb; confirmCb = null; if (f) f(); };
+}
+function labelOf(m, v) { return (m && m[v]) ? m[v] : v; }
 document.getElementById('modalBack').addEventListener('click', function (e) { if (e.target === this) closeModal(); });
 function showPanel(name) {
   document.querySelectorAll('#sideNav button').forEach(function (b) { b.classList.toggle('active', b.dataset.panel === name); });
@@ -743,7 +750,7 @@ function loadCategories() {
     document.getElementById('catTable').innerHTML = h;
     var nav = '<b>Tất cả</b>';
     d.items.filter(function (c) { return c.is_visible; }).forEach(function (c) { nav += ' · ' + esc(c.name_vi); });
-    document.getElementById('navPreview').textContent = nav;
+    document.getElementById('navPreview').innerHTML = nav;
     var sel = document.getElementById('fCat');
     sel.innerHTML = d.items.map(function (c) { return '<option value="' + c.id + '">' + esc(c.name_vi) + '</option>'; }).join('');
   });
@@ -764,10 +771,11 @@ function saveCategory(id) {
   });
 }
 function deleteCategory(id) {
-  if (!confirm('Xóa mục này? Bài viết trong mục sẽ chặn việc xóa.')) return;
-  api('/api/admin/categories/' + id, { method: 'DELETE' }).then(function (d) {
-    if (!d.ok) { toast(d.error || 'Không xóa được.'); return; }
-    toast('Đã xóa mục.'); loadCategories();
+  confirmModal('Xóa mục này? Bài viết trong mục sẽ chặn việc xóa.', 'Xóa', function () {
+    api('/api/admin/categories/' + id, { method: 'DELETE' }).then(function (d) {
+      if (!d.ok) { toast(d.error || 'Không xóa được.'); return; }
+      toast('Đã xóa mục.'); loadCategories();
+    });
   });
 }
 function createCategory() {
@@ -787,7 +795,7 @@ function loadArticles() {
       if (a.is_featured) flags.push('Nổi bật');
       if (a.is_hot) flags.push('Hot');
       if (a.is_recommended) flags.push('Đề cử');
-      h += '<tr><td>' + esc(a.title) + '<br><span style="color:var(--muted)">' + esc(a.slug) + '</span></td><td>' + esc(a.category_slug) + '</td><td>' + flags.join(', ') + '</td><td>' + esc(a.status) + '</td>'
+      h += '<tr><td>' + esc(a.title) + '<br><span style="color:var(--muted)">' + esc(a.slug) + '</span></td><td>' + esc(a.category_slug) + '</td><td>' + flags.join(', ') + '</td><td>' + esc(labelOf({ published: 'Đã xuất bản', draft: 'Nháp', archived: 'Đã lưu trữ' }, a.status)) + '</td>'
         + '<td><button class="btn secondary small" onclick="toggleFlag(\\'' + a.id + '\\', \\'is_recommended\\', ' + (a.is_recommended ? 'false' : 'true') + ')">' + (a.is_recommended ? 'Bỏ đề cử' : 'Đề cử') + '</button> '
         + '<button class="btn secondary small" onclick="toggleFlag(\\'' + a.id + '\\', \\'is_featured\\', ' + (a.is_featured ? 'false' : 'true') + ')">' + (a.is_featured ? 'Bỏ nổi bật' : 'Nổi bật') + '</button> '
         + '<button class="btn danger small" onclick="deleteArticle(\\'' + a.id + '\\')">Xóa</button></td></tr>';
@@ -804,8 +812,9 @@ function toggleFlag(id, flag, val) {
   });
 }
 function deleteArticle(id) {
-  if (!confirm('Xóa bài viết này?')) return;
-  api('/api/admin/articles/' + id, { method: 'DELETE' }).then(function (d) { if (d.ok) { toast('Đã xóa.'); loadArticles(); } });
+  confirmModal('Xóa bài viết này?', 'Xóa', function () {
+    api('/api/admin/articles/' + id, { method: 'DELETE' }).then(function (d) { if (d.ok) { toast('Đã xóa.'); loadArticles(); } });
+  });
 }
 function openArticleForm() { document.getElementById('articleFormPanel').hidden = false; window.scrollTo({ top: document.getElementById('articleFormPanel').offsetTop - 80 }); }
 function closeArticleForm() { document.getElementById('articleFormPanel').hidden = true; }
@@ -906,7 +915,7 @@ function loadUsers() {
     if (!d.ok) return;
     var h = '<table><tr><th>Email</th><th>Tên</th><th>Vai trò</th><th>Ví</th><th>Trạng thái</th><th></th></tr>';
     d.items.forEach(function (u) {
-      h += '<tr><td>' + esc(u.email) + '</td><td>' + esc(u.display_name) + '</td><td>' + esc(u.role) + '</td><td>' + vnd(u.wallet_balance) + '</td><td>' + (u.status === 'locked' ? '<span class="badge red">Đã khóa</span>' : '<span class="badge green">Hoạt động</span>') + '</td><td>'
+      h += '<tr><td>' + esc(u.email) + '</td><td>' + esc(u.display_name) + '</td><td>' + esc(labelOf({ admin: 'Quản trị', reader: 'Độc giả' }, u.role)) + '</td><td>' + vnd(u.wallet_balance) + '</td><td>' + (u.status === 'locked' ? '<span class="badge red">Đã khóa</span>' : '<span class="badge green">Hoạt động</span>') + '</td><td>'
         + (u.role === 'reader' ? (u.status === 'locked' ? '<button class="btn secondary small" onclick="setUserLock(\\'' + u.id + '\\', \\'unlock\\')">Mở khóa</button>' : '<button class="btn danger small" onclick="setUserLock(\\'' + u.id + '\\', \\'lock\\')">Khóa</button>') : '')
         + '</td></tr>';
     });
@@ -925,7 +934,7 @@ function loadOrders() {
     if (!d.ok) return;
     var h = '<table><tr><th>Đơn</th><th>Người mua</th><th>Loại</th><th>Số tiền</th><th>Cổng</th><th>Trạng thái</th><th>Ngày</th></tr>';
     (d.items || []).forEach(function (o) {
-      h += '<tr><td class="mono">' + esc(o.id) + '</td><td>' + esc(o.email) + '</td><td>' + esc(o.type) + '</td><td>' + vnd(o.amount) + '</td><td>' + esc(o.payment_provider) + '</td><td>' + esc(o.status) + '</td><td>' + new Date(o.created_at).toLocaleString('vi-VN') + '</td></tr>';
+      h += '<tr><td class="mono">' + esc(o.id) + '</td><td>' + esc(o.email) + '</td><td>' + esc(labelOf({ article: 'Mua bài viết', wallet_topup: 'Nạp ví', category: 'Mở danh mục', site: 'Gói toàn trang', daypass: 'Vé ngày' }, o.type)) + '</td><td>' + vnd(o.amount) + '</td><td>' + esc(labelOf({ wallet: 'Ví', sepay: 'SePay', momo: 'MoMo', zalopay: 'ZaloPay', vnpay: 'VNPay', stub: 'Giả lập' }, o.payment_provider)) + '</td><td>' + esc(labelOf({ paid: 'Đã thanh toán', pending: 'Chờ thanh toán', failed: 'Thất bại', refunded: 'Đã hoàn tiền' }, o.status)) + '</td><td>' + new Date(o.created_at).toLocaleString('vi-VN') + '</td></tr>';
     });
     h += '</table>';
     document.getElementById('orderTable').innerHTML = h || '<p>Chưa có đơn hàng.</p>';
@@ -954,15 +963,17 @@ function createApiKey() {
   });
 }
 function revokeApiKey(id) {
-  if (!confirm('Thu hồi khóa này? Tool / AI đang dùng khóa sẽ mất quyền ngay.')) return;
-  api('/api/admin/api-keys/' + id + '/revoke', { method: 'POST' }).then(function (d) { if (d.ok) { toast('Đã thu hồi khóa.'); loadApiKeys(); } });
+  confirmModal('Thu hồi khóa này? Tool / AI đang dùng khóa sẽ mất quyền ngay.', 'Thu hồi', function () {
+    api('/api/admin/api-keys/' + id + '/revoke', { method: 'POST' }).then(function (d) { if (d.ok) { toast('Đã thu hồi khóa.'); loadApiKeys(); } });
+  });
 }
 function rotateApiKey(id) {
-  if (!confirm('Xoay khóa: khóa cũ bị thu hồi ngay và tạo khóa mới.')) return;
-  api('/api/admin/api-keys/' + id + '/rotate', { method: 'POST' }).then(function (d) {
-    if (!d.ok) { toast(d.error || 'Xoay không thành công.'); return; }
-    document.getElementById('newKeyBox').innerHTML = '<div class="notice"><b>Khóa mới sau khi xoay — chỉ hiển thị một lần:</b><p class="mono">' + esc(d.key) + '</p></div>';
-    toast('Đã xoay khóa.'); loadApiKeys();
+  confirmModal('Xoay khóa: khóa cũ bị thu hồi ngay và tạo khóa mới.', 'Xoay khóa', function () {
+    api('/api/admin/api-keys/' + id + '/rotate', { method: 'POST' }).then(function (d) {
+      if (!d.ok) { toast(d.error || 'Xoay không thành công.'); return; }
+      document.getElementById('newKeyBox').innerHTML = '<div class="notice"><b>Khóa mới sau khi xoay — chỉ hiển thị một lần:</b><p class="mono">' + esc(d.key) + '</p></div>';
+      toast('Đã xoay khóa.'); loadApiKeys();
+    });
   });
 }
 function loadSettingsForm() {
