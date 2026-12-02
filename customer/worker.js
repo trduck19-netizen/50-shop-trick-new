@@ -412,6 +412,7 @@ async function handleApi(env, request, url, settings) {
   if (path === '/api/unlock/notice' && method === 'POST') {
     const body = await readJson(request);
     const scope = body.scope;
+    const lang = body.lang === 'en' ? 'en' : 'vi';
     let article = null;
     if (scope === 'article') {
       article = await env.DB.prepare('SELECT * FROM articles WHERE id = ?').bind(body.scope_id || '').first();
@@ -421,7 +422,6 @@ async function handleApi(env, request, url, settings) {
     } else if (scope === 'site' || scope === 'daypass') {
       article = { id: '', category_id: '', price_type: 'regular' };
     } else return bad(lang === 'en' ? 'Invalid unlock type.' : 'Hình thức mở khóa không hợp lệ.');
-    const lang = body.lang === 'en' ? 'en' : 'vi';
     const offers = unlockOffer(article, settings, lang);
     const offer = offers.find(o => o.scope === scope) || offers[0];
     return json({ ok: true, notice: offer, popup: { enabled: settings.popupEnabled, show_price: settings.popupShowPrice, show_days: settings.popupShowDays, show_expiry: settings.popupShowExpiry, show_warning: settings.popupShowWarning } });
