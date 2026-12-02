@@ -116,10 +116,17 @@ function escapeHtml(s) {
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
+const SECURITY_HEADERS = {
+  'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' https: data:; font-src 'self' https://fonts.gstatic.com data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+};
 function json(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...extraHeaders },
+    headers: { ...SECURITY_HEADERS, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...extraHeaders },
   });
 }
 function bad(message, status = 400) { return json({ ok: false, error: message }, status); }
@@ -258,6 +265,13 @@ async function findValidEntitlement(env, userId, article) {
   }
   return null;
 }
+async function hasValidEntitlement(env, userId, scopes) {
+  const rows = await env.DB.prepare(
+    "SELECT * FROM entitlements WHERE user_id = ? AND expires_at > ? ORDER BY expires_at DESC"
+  ).bind(userId, nowISO()).all();
+  for (const e of (rows.results || [])) if (scopes.includes(e.scope)) return e;
+  return null;
+}
 function excerptOf(content, percent) {
   const p = Math.max(5, Math.min(50, percent || 20));
   const cut = Math.floor(content.length * (p / 100));
@@ -297,10 +311,11 @@ async function doUnlock(env, user, body, settings, request) {
 
   // Resolve price + duration from settings (never trust the client price).
   let price = 0, ms = 0, label = '';
+  let articleRow = null;
   if (scope === 'article') {
-    const a = await env.DB.prepare('SELECT * FROM articles WHERE id = ?').bind(scopeId).first();
-    if (!a) return bad(lang === 'en' ? 'Article not found.' : 'Không tìm thấy bài viết.', 404);
-    price = a.price_type === 'indepth' ? settings.priceArticleIndepth : settings.priceArticleRegular;
+    articleRow = await env.DB.prepare('SELECT * FROM articles WHERE id = ?').bind(scopeId).first();
+    if (!articleRow) return bad(lang === 'en' ? 'Article not found.' : 'Không tìm thấy bài viết.', 404);
+    price = articleRow.price_type === 'indepth' ? settings.priceArticleIndepth : settings.priceArticleRegular;
     ms = settings.durationArticleDays * 86400000; label = lang === 'en' ? 'Unlock 1 article' : 'Mở 1 bài viết';
   } else if (scope === 'category') {
     const c = await env.DB.prepare('SELECT * FROM categories WHERE id = ?').bind(scopeId).first();
@@ -313,6 +328,20 @@ async function doUnlock(env, user, body, settings, request) {
     else { price = settings.priceSiteMonth; ms = settings.durationSiteMonthDays * 86400000; label = lang === 'en' ? 'Whole-site plan, 1 month' : 'Gói toàn trang 1 tháng'; }
   } else if (scope === 'daypass') {
     price = settings.priceDaypass; ms = settings.durationDaypassHours * 3600000; label = lang === 'en' ? 'Day pass, whole site' : 'Vé ngày toàn trang';
+  }
+
+  // F3: never charge twice for content the account can already read.
+  // article -> article/category/site/daypass; category -> category/site/daypass;
+  // site -> site only (a daypass must not block buying a longer plan);
+  // daypass -> site or daypass.
+  let existing = null;
+  if (scope === 'article' && articleRow) existing = await findValidEntitlement(env, user.id, articleRow);
+  else if (scope === 'category') existing = await findValidEntitlement(env, user.id, { id: '', category_id: scopeId });
+  else if (scope === 'site') existing = await hasValidEntitlement(env, user.id, ['site']);
+  else if (scope === 'daypass') existing = await hasValidEntitlement(env, user.id, ['site', 'daypass']);
+  if (existing) {
+    const freshBalance = await env.DB.prepare('SELECT wallet_balance FROM users WHERE id = ?').bind(user.id).first();
+    return json({ ok: true, already_unlocked: true, entitlement: { id: existing.id, scope: existing.scope, scope_id: existing.scope_id, price_paid: existing.price_paid, starts_at: existing.starts_at, expires_at: existing.expires_at }, balance: freshBalance ? freshBalance.wallet_balance : 0 });
   }
 
   const orderId = uid('ord');
@@ -1022,17 +1051,26 @@ function showNotice(slug, idx) {
       + '<p class="meta" style="margin-top:12px">' + t('Chưa đủ tiền? ', 'Not enough balance? ') + '<a href="#" onclick="openWallet();return false;">' + t('Nạp ví ngay', 'Top up wallet') + '</a></p>');
   });
 }
+function setModalBusy(busy) { var btns = document.querySelectorAll('#modalBox .btn'); for (var i = 0; i < btns.length; i++) btns[i].disabled = busy; }
 function payUnlock(scope, scopeId, slug) {
+  if (state.unlocking) return;
+  state.unlocking = true;
+  setModalBusy(true);
   api('/api/unlock', { method: 'POST', body: JSON.stringify({ scope: scope, scope_id: scopeId, payment_method: 'wallet', lang: state.lang }) }).then(function (d) {
+    state.unlocking = false; setModalBusy(false);
     if (!d.ok) { if (d.need_topup) { closeModal(); openWallet(); } toast(d.error || 'Mua không thành công.'); return; }
     closeModal();
-    toast(t('Mở khóa thành công. Hạn đọc đến ', 'Unlocked. Access until ') + fmtDate(d.entitlement.expires_at));
+    toast(d.already_unlocked ? t('Bạn đã mở khóa nội dung này rồi. Hạn đọc đến ', 'You already unlocked this. Access until ') + fmtDate(d.entitlement.expires_at) : t('Mở khóa thành công. Hạn đọc đến ', 'Unlocked. Access until ') + fmtDate(d.entitlement.expires_at));
     refreshMe();
     openArticle(slug, d.entitlement);
   });
 }
 function payGateway(method, scope, scopeId, slug) {
+  if (state.unlocking) return;
+  state.unlocking = true;
+  setModalBusy(true);
   api('/api/unlock', { method: 'POST', body: JSON.stringify({ scope: scope, scope_id: scopeId, payment_method: method, lang: state.lang }) }).then(function (d) {
+    state.unlocking = false; setModalBusy(false);
     if (!d.ok) { toast(d.error || t('Không tạo được đơn thanh toán.', 'Could not create the payment order.')); return; }
     if (d.stub && d.requires_payment) {
       openModal('<h2>' + t('Thanh toán qua SePay', 'Pay with SePay') + '</h2>'
@@ -1045,7 +1083,7 @@ function payGateway(method, scope, scopeId, slug) {
       return;
     }
     closeModal();
-    toast(t('Mở khóa thành công. Hạn đọc đến ', 'Unlocked. Access until ') + fmtDate(d.entitlement.expires_at));
+    toast(d.already_unlocked ? t('Bạn đã mở khóa nội dung này rồi. Hạn đọc đến ', 'You already unlocked this. Access until ') + fmtDate(d.entitlement.expires_at) : t('Mở khóa thành công. Hạn đọc đến ', 'Unlocked. Access until ') + fmtDate(d.entitlement.expires_at));
     refreshMe();
     openArticle(slug, d.entitlement);
   });
@@ -1178,15 +1216,16 @@ export default {
       try {
         return await handleApi(env, request, url, settings);
       } catch (e) {
-        return json({ ok: false, error: 'Lỗi máy chủ: ' + (e && e.message ? e.message : 'unknown') }, 500);
+        console.error('[500]', url.pathname, e && e.stack ? e.stack : e);
+        return json({ ok: false, error: 'Lỗi máy chủ. Vui lòng thử lại sau.', code: 'internal_error' }, 500);
       }
     }
     if (url.pathname === '/robots.txt') {
-      return new Response('User-agent: *\nAllow: /\n', { headers: { 'Content-Type': 'text/plain' } });
+      return new Response('User-agent: *\nAllow: /\n', { headers: { ...SECURITY_HEADERS, 'Content-Type': 'text/plain' } });
     }
     if (url.pathname === '/' || url.pathname === '/vi' || url.pathname === '/en' || url.pathname.startsWith('/bai/') || url.pathname.startsWith('/article/')) {
-      return new Response(renderPage(), { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+      return new Response(renderPage(), { headers: { ...SECURITY_HEADERS, 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
     }
-    return new Response(renderPage(), { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+    return new Response(renderPage(), { status: 200, headers: { ...SECURITY_HEADERS, 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
   },
 };

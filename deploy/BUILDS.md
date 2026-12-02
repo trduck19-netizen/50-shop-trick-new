@@ -40,3 +40,10 @@ Lưu ý kỹ thuật:
 ## 2026-12-02 ~20:10 VN — Sửa lỗi 500 ở POST /api/unlock/notice (lỗi do bản sửa EN gây ra)
 - Push (message "Fix TDZ crash in POST /api/unlock/notice"): đưa `const lang` lên đầu handler — trước đó 2 nhánh `return bad(lang ...)` nằm trước dòng khai báo `const lang` nên chạy vào là ReferenceError → 500 và lộ message nội bộ (F6). Phát hiện trong đợt rà soát bảo mật 2026-12-02 tối.
 - Kiểm live sau deploy: scope lạ trả 400 'Invalid unlock type.', bài không tồn tại trả 404 'Article not found.' (trước đó cả 2 đều 500). Smoke 39/39.
+
+## 2026-12-02 ~20:40 VN — F1 rate limiting + F2 PBKDF2 (commit b484d182)
+- Bảng D1 mới `login_attempts` (áp dụng live 2/2 trước khi đẩy code).
+- Mật khẩu: PBKDF2-HMAC-SHA256 100.000 vòng, lưu `pbkdf2$100000$<hash>`; hash cũ SHA-256 vẫn đăng nhập được và tự đổi sang PBKDF2 ở lần đăng nhập đúng đầu tiên; so sánh hash hằng thời gian + chạy hash giả khi email không tồn tại (F10).
+- Đăng nhập sai quá 5 lần/15 phút (theo email hoặc IP, chỉ CF-Connecting-IP) → 429 kèm số phút chờ; đăng nhập đúng xóa bộ đếm email. Áp dụng cả độc giả và admin.
+- Smoke 51/51 (thêm 12 case: migrate hash cũ, khóa 5 lần, hết cửa sổ 15 phút).
+- Kiểm live: đăng ký + đăng nhập OK; D1 ghi hash `pbkdf2$100000$...` (dài 78); 5 lần sai → 401, lần thứ 6 (đúng mật khẩu) → 429 'sau 15 phút'; login_attempts count=5.

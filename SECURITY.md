@@ -66,6 +66,28 @@
    admin xử lý (đặt lại trực tiếp trong D1 bằng hash mới, hoặc thêm luồng
    reset có token hết hạn sau).
 
+## Đã khắc phục trong đợt rà soát 2026-12-02
+
+- **F1 — Rate limiting đăng nhập:** sai quá 5 lần / 15 phút theo email hoặc
+  IP thì khóa 15 phút, trả 429 kèm số phút chờ (bảng `login_attempts`).
+- **F2 — Mật khẩu PBKDF2:** 100.000 vòng, hash cũ tự đổi ở lần đăng nhập
+  đúng đầu tiên; so sánh hằng thời gian.
+- **F3 — Chống mua trùng:** `doUnlock` kiểm tra quyền đọc còn hiệu lực
+  trước khi trừ tiền/tạo đơn (bài → bài/mục/toàn trang; mục → mục/toàn
+  trang; gói tháng → chỉ gói tháng; vé ngày → vé ngày/toàn trang), trả
+  `already_unlocked` không trừ tiền; nút mua bị khóa trong lúc gọi API.
+  Lưu ý: 2 lần mua trùng song song trong cùng mili-giây vẫn có thể lọt
+  (không có khóa duy nhất trên bảng `entitlements`) — cần idempotency key
+  nếu mở API mua cho bên thứ ba.
+- **F5 — Security headers:** mọi phản hồi HTML + API đều có CSP
+  (`frame-ancestors 'none'`, inline script/style vẫn cho phép vì trang
+  dùng script inline), `X-Frame-Options: DENY`,
+  `X-Content-Type-Options: nosniff`, `Referrer-Policy`,
+  `Permissions-Policy`.
+- **F6 — Lỗi 500 chung:** không còn lộ `e.message` cho client; lỗi thật
+  chỉ ghi bằng `console.error` phía server, client chỉ nhận
+  `Lỗi máy chủ. Vui lòng thử lại sau.` + `code: internal_error`.
+
 ## Checklist trước ngày bán chính thức
 
 - [ ] Thay stub nạp ví + stub cổng thanh toán bằng webhook thật (SePay trước).

@@ -35,7 +35,7 @@ async function call(worker, method, path, body, cookie, extraHeaders) {
   const text = await res.text();
   let data = null;
   try { data = JSON.parse(text); } catch { data = null; }
-  return { status: res.status, data, text, setCookie: res.headers.get('set-cookie') };
+  return { status: res.status, data, text, setCookie: res.headers.get('set-cookie'), headers: res.headers };
 }
 function cookieFrom(setCookie, name) {
   if (!setCookie) return null;
@@ -165,6 +165,27 @@ check('further wrong attempt while locked returns 429', r.status === 429);
 db.prepare("UPDATE login_attempts SET window_start = ? WHERE key = 'email:khoa@test.vn'").run(new Date(Date.now() - 16 * 60 * 1000).toISOString());
 r = await call(customer, 'POST', '/api/auth/login', { email: 'khoa@test.vn', password: 'matkhau123' });
 check('login works again after window expires', r.status === 200 && r.data.ok, JSON.stringify(r.data));
+
+// 10. F3 duplicate purchase + F5 security headers + F6 generic 500
+r = await call(customer, 'POST', '/api/unlock', { scope: 'article', scope_id: 'art-02', payment_method: 'wallet' }, c2);
+check('re-buying an unlocked article returns already_unlocked', r.status === 200 && r.data.ok && r.data.already_unlocked === true, JSON.stringify(r.data));
+check('re-buy does not charge the wallet', r.data.balance === 90000, 'balance=' + r.data.balance);
+const entCount = db.prepare("SELECT COUNT(*) AS n FROM entitlements WHERE user_id=? AND scope='article' AND scope_id='art-02'").get(u2.id);
+check('no duplicate entitlement created', entCount.n === 1, 'n=' + entCount.n);
+const ordersBefore = db.prepare("SELECT COUNT(*) AS n FROM orders WHERE user_id=? AND scope='article' AND scope_id='art-02'").get(u2.id).n;
+r = await call(customer, 'POST', '/api/unlock', { scope: 'article', scope_id: 'art-02', payment_method: 'sepay' }, c2);
+check('re-buy via gateway stub also returns already_unlocked', r.status === 200 && r.data.ok && r.data.already_unlocked === true, JSON.stringify(r.data));
+const ordersAfter = db.prepare("SELECT COUNT(*) AS n FROM orders WHERE user_id=? AND scope='article' AND scope_id='art-02'").get(u2.id).n;
+check('re-buy via gateway creates no pending order', ordersAfter === ordersBefore, 'before=' + ordersBefore + ' after=' + ordersAfter);
+r = await call(customer, 'GET', '/');
+check('HTML carries CSP header', (r.headers.get('content-security-policy') || '').includes("frame-ancestors 'none'"), String(r.headers.get('content-security-policy')));
+check('HTML carries X-Frame-Options + nosniff', r.headers.get('x-frame-options') === 'DENY' && r.headers.get('x-content-type-options') === 'nosniff');
+r = await call(customer, 'GET', '/api/health');
+check('API carries CSP + nosniff headers', (r.headers.get('content-security-policy') || '').includes("frame-ancestors 'none'") && r.headers.get('x-content-type-options') === 'nosniff');
+r = await call(admin, 'GET', '/');
+check('admin HTML carries CSP header', (r.headers.get('content-security-policy') || '').includes("frame-ancestors 'none'"));
+r = await call(customer, 'GET', '/api/auth/me', null, null, { Cookie: 'stn_session=%E0%A4%A' });
+check('malformed cookie returns generic 500', r.status === 500 && r.data.error === 'Lỗi máy chủ. Vui lòng thử lại sau.' && r.data.code === 'internal_error', 'status=' + r.status + ' ' + JSON.stringify(r.data));
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);
