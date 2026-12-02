@@ -27,3 +27,8 @@ Lưu ý kỹ thuật:
   nằm trong từng thư mục đó; để `/` thì `npx wrangler deploy` không tìm
   thấy config và build sẽ lỗi.
 - Build command phải để trống (repo không có script `build`).
+
+## 2026-12-02 ~19:35 VN — EN article page + admin category name (commit 5a2abf6)
+- Push `5a2abf66de6a055fe303c4f0fc32fd4c21839d64`: sửa EN trang bài (setLang vẽ lại trang đang xem — bài/tài khoản/trang chủ — + thông báo nạp ví / mở khóa / lỗi theo ngôn ngữ) và cột Mục ở bảng Bài viết admin hiện tên mục thay vì slug (API trả thêm category_name).
+- Kiểm cú pháp: node --check cả 2 worker OK, client JS (eval template literal + new Function) OK, 0 confirm() gốc.
+- Kiểm live 2026-12-02 19:33-19:34 (trình duyệt đám mây): 11/11 PASS — đổi EN/VI ngay trên trang bài cả 2 chiều, nạp ví 100.000đ toast EN, mua ví 5.000đ mở khóa không tải lại, trang tài khoản EN, bảng admin hiện tên mục, đơn hàng đủ 4 đơn pending cổng + 2 đơn ví mới. Smoke 39/39. Test cổng qua API: MoMo/SePay/ZaloPay/VNPay đều tạo đơn pending đúng tiền. Lưu ý: UI khách chưa có nút chọn cổng, chỉ có mua bằng ví.

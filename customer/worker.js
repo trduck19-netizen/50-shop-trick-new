@@ -934,6 +934,7 @@ function showNotice(slug, idx) {
       + '</div>'
       + '<p class="meta">' + t('Số dư ví của bạn: ', 'Your wallet balance: ') + '<b>' + vnd(state.user.wallet_balance) + '</b></p>'
       + '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" onclick="payUnlock(\\'' + o.scope + '\\', \\'' + o.scope_id + '\\', \\'' + slug + '\\')">' + t('Xác nhận mua bằng ví', 'Confirm — pay with wallet') + '</button>'
+      + '<button class="btn secondary" onclick="payGateway(\\'sepay\\', \\'' + o.scope + '\\', \\'' + o.scope_id + '\\', \\'' + slug + '\\')">' + t('Thanh toán qua SePay', 'Pay with SePay') + '</button>'
       + '<button class="btn secondary" onclick="closeModal()"> ' + t('Để sau', 'Not now') + '</button></div>'
       + '<p class="meta" style="margin-top:12px">' + t('Chưa đủ tiền? ', 'Not enough balance? ') + '<a href="#" onclick="openWallet();return false;">' + t('Nạp ví ngay', 'Top up wallet') + '</a></p>');
   });
@@ -941,6 +942,25 @@ function showNotice(slug, idx) {
 function payUnlock(scope, scopeId, slug) {
   api('/api/unlock', { method: 'POST', body: JSON.stringify({ scope: scope, scope_id: scopeId, payment_method: 'wallet', lang: state.lang }) }).then(function (d) {
     if (!d.ok) { if (d.need_topup) { closeModal(); openWallet(); } toast(d.error || 'Mua không thành công.'); return; }
+    closeModal();
+    toast(t('Mở khóa thành công. Hạn đọc đến ', 'Unlocked. Access until ') + fmtDate(d.entitlement.expires_at));
+    refreshMe();
+    openArticle(slug, d.entitlement);
+  });
+}
+function payGateway(method, scope, scopeId, slug) {
+  api('/api/unlock', { method: 'POST', body: JSON.stringify({ scope: scope, scope_id: scopeId, payment_method: method, lang: state.lang }) }).then(function (d) {
+    if (!d.ok) { toast(d.error || t('Không tạo được đơn thanh toán.', 'Could not create the payment order.')); return; }
+    if (d.stub && d.requires_payment) {
+      openModal('<h2>' + t('Thanh toán qua SePay', 'Pay with SePay') + '</h2>'
+        + '<p>' + esc(d.label || '') + ' — ' + vnd(d.amount) + '</p>'
+        + '<div class="notice-box"><dl><dt>' + t('Mã đơn', 'Order code') + '</dt><dd>' + esc(d.order_id) + '</dd><dt>' + t('Cổng', 'Gateway') + '</dt><dd>SePay (VietQR)</dd><dt>' + t('Trạng thái', 'Status') + '</dt><dd>' + t('Chờ thanh toán', 'Pending payment') + '</dd></dl>'
+        + '<p class="warn">' + esc(d.message || '') + '</p></div>'
+        + '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" onclick="payUnlock(\\'' + scope + '\\', \\'' + scopeId + '\\', \\'' + slug + '\\')">' + t('Mua ngay bằng ví', 'Buy now with wallet') + '</button> '
+        + '<button class="btn secondary" onclick="closeModal()"> ' + t('Để sau', 'Not now') + '</button></div>');
+      refreshMe();
+      return;
+    }
     closeModal();
     toast(t('Mở khóa thành công. Hạn đọc đến ', 'Unlocked. Access until ') + fmtDate(d.entitlement.expires_at));
     refreshMe();
