@@ -1,0 +1,1 @@
+{"description":"Shop Trick New — Vietnamese paywalled news site. Two self-contained Cloudflare Workers (customer + admin) with D1. No build step, no dependencies.","name":"shop-trick-new","private":true,"scripts":{"check":"node --check worker-customer.js && node --check worker-admin.js","test":"node test-smoke.mjs"},"type":"module","version":"1.0.0"}

@@ -1,0 +1,12 @@
+{
+  "name": "shop-trick-new-admin",
+  "main": "worker.js",
+  "compatibility_date": "2025-01-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "shop-trick-new-db",
+      "database_id": "a8196595-6c74-4601-b42c-74598de96118"
+    }
+  ]
+}

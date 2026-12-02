@@ -1,0 +1,78 @@
+# SECURITY.md — Shop Trick New
+
+## Đã khóa phía server (không dựa vào client)
+
+- **Paywall kiểm tra ở Worker, không ở trình duyệt.** `GET /api/articles/:slug`
+  chỉ trả toàn văn khi `findValidEntitlement()` tìm được entitlement của đúng
+  tài khoản đó mà `expires_at > now`. Khách vãng lai và tài khoản hết hạn chỉ
+  nhận sapo + ~20% đầu. Toàn văn bài khóa **không bao giờ** nằm trong HTML
+  hay JSON gửi cho người chưa mở khóa (đã kiểm bằng test: chuỗi trong phần
+  sau của bài không xuất hiện trong phản hồi ẩn danh).
+- **Giá và thời hạn lấy từ bảng `settings` phía server.** Client chỉ gửi
+  `scope` / `scope_id` / `plan`; giá tiền, số ngày đọc và ngày hết hạn đều do
+  Worker tính. Sửa giá trong DevTools không mua được rẻ hơn.
+- **Mật khẩu:** salt ngẫu nhiên 16 byte + SHA-256 qua WebCrypto, lưu dạng
+  `password_hash` + `password_salt`. Không có mật khẩu mặc định, không có
+  mật khẩu nào trong code hay `schema.sql`.
+- **Phiên đăng nhập:** token ngẫu nhiên 32 byte, chỉ lưu **SHA-256 hash**
+  trong bảng `sessions`, cookie `HttpOnly; Secure; SameSite=Lax`. Phiên quản
+  trị chỉ 24 giờ, phiên độc giả 30 ngày. Khóa tài khoản sẽ hủy toàn bộ phiên
+  của tài khoản đó.
+- **API key toàn quyền:** khóa gốc (`stn_` + 32 ký tự base64url) chỉ hiển thị
+  **một lần** khi tạo/xoay, **không bao giờ lưu** — trong D1 chỉ có
+  `key_hash` (SHA-256) + `key_prefix` 12 ký tự để nhận diện. API `GET
+  /api/admin/api-keys` không bao giờ trả hash hay khóa gốc. Có thu hồi, xoay,
+  giới hạn IP và nhật ký sử dụng (`api_key_logs`, ghi `last_used_at`).
+- **Giới hạn đề cử:** tối đa đúng số cài trong admin (mặc định 3) được kiểm
+  ở API tạo/cập nhật bài, không chỉ ở UI.
+- **Xóa danh mục còn bài bị chặn (409)** để không mồ côi bài viết.
+- **Render dữ liệu người nhập:** tiêu đề/tóm tắt/tên mục đều qua `esc()`
+  trước khi đưa vào HTML; tên khóa API và tên mục trong admin cũng vậy.
+- **Admin setup một lần:** `POST /api/admin/setup` chỉ chạy khi chưa có
+  admin nào; sau đó trả 403 vĩnh viễn.
+- **Tiền trong ví:** mua bằng ví trừ số dư + ghi `wallet_ledger` + `orders` +
+  `entitlements` trong một `batch` D1; số dư không đủ trả 402 kèm
+  `need_topup`.
+
+## Còn là stub — chưa được phép bán thật
+
+1. **Nạp ví (`POST /api/wallet/topup`) là stub.** Nó cộng số dư mẫu mà
+   không trừ tiền thật, chỉ để chạy thử toàn bộ luồng mua. Trước khi bán
+   thật, endpoint này phải được thay bằng xác nhận qua **webhook SePay /
+   MoMo / ZaloPay / VNPay** (đơn `pending` → `paid` chỉ khi webhook xác
+   minh chữ ký thành công).
+2. **Mua qua cổng ngoài ví (`sepay` / `momo` / `zalopay` / `vnpay`) cũng là
+   stub.** Hiện chỉ tạo đơn `pending` và trả thông báo rõ ràng cho người
+   dùng; chưa tạo QR/link thanh toán thật, chưa có webhook, chưa có đối soát
+   tự động. Cần khóa merchant thật (lưu bằng **Workers secrets / Secrets
+   Store**, tuyệt đối không commit vào repo) và code xác minh chữ ký webhook
+   cho từng cổng, chống gọi trùng (idempotency theo `provider_ref`).
+3. **Ảnh bài viết:** bản này dùng khối màu + chữ thay ảnh thật (đúng quy tắc
+   "không ảnh AI, không ảnh stock"). Bản production nên đưa ảnh nguồn thật
+   lên **R2** và phục vụ qua link có thời hạn / chống hotlink.
+4. **Chưa có rate limiting trong code.** Nên bật Cloudflare **WAF + Rate
+   Limiting** cho `/api/auth/*` (chống dò mật khẩu) và **Turnstile** cho form
+   đăng ký/đăng nhập trước khi mở công khai.
+5. **Chưa có kiểm thử trình duyệt thật.** Code đã qua `node --check` và
+   smoke test 39 case với SQLite, nhưng chưa mở bằng trình duyệt để bấm
+   từng nút (đăng nhập, bảng thông báo, mua, hết hạn). Cần một vòng kiểm
+   trực quan trước khi công bố.
+6. **Email:** chưa có gửi email (quên mật khẩu, biên lai, nhắc hết hạn).
+   Hiện chưa có luồng đặt lại mật khẩu — tài khoản quên mật khẩu phải nhờ
+   admin xử lý (đặt lại trực tiếp trong D1 bằng hash mới, hoặc thêm luồng
+   reset có token hết hạn sau).
+
+## Checklist trước ngày bán chính thức
+
+- [ ] Thay stub nạp ví + stub cổng thanh toán bằng webhook thật (SePay trước).
+- [ ] Lưu mọi khóa merchant bằng Workers secrets; quét lại repo, chắc chắn
+      không có khóa/mật khẩu nào được commit.
+- [ ] Gắn tên miền riêng + HTTPS bắt buộc; bật WAF / Rate Limiting / Turnstile.
+- [ ] Tạo admin thật qua `/api/admin/setup`, xóa mọi tài khoản test.
+- [ ] Tạo 1 API key toàn quyền cho tool/AI, giới hạn IP, ghi lại nơi an toàn.
+- [ ] Sao lưu D1 định kỳ; kiểm tra khôi phục.
+- [ ] Kiểm trực quan bằng trình duyệt thật: đăng nhập, mua, hết hạn tự khóa,
+      đổi ngôn ngữ VI/EN, mobile 390px.
+- [ ] Rà soát pháp lý/thuế cho bán nội dung số và hoàn tiền (xem kế hoạch
+      trong `ke-hoach-trang-tin-tra-phi.pdf`); chính sách hoàn tiền phải chốt
+      trước khi thu tiền.
