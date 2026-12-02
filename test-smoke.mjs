@@ -272,5 +272,30 @@ check('admin articles table no-wrap rule', admSrc.includes('.articles td:nth-chi
 check('admin articles table carries the class', admSrc.includes("'<table class=\"articles\"><tr><th>Tiêu đề</th>"));
 check('login card not re-shown after entering app', admSrc.includes("if (document.getElementById('appView').hidden) document.getElementById('loginView').hidden = false;"));
 
+// 13. Speed: settings cache, one entitlements query per list, one call/switch
+r = await call(customer, 'GET', '/api/settings/public');
+check('public settings price 5000', r.data.settings.priceArticleRegular === 5000, JSON.stringify(r.data.settings));
+db.prepare("UPDATE settings SET value='777' WHERE key='price_article_regular'").run();
+r = await call(customer, 'GET', '/api/settings/public');
+check('settings cached (DB change not visible until TTL)', r.data.settings.priceArticleRegular === 5000, JSON.stringify(r.data.settings));
+db.prepare("UPDATE settings SET value='5000' WHERE key='price_article_regular'").run();
+r = await call(customer, 'POST', '/api/auth/register', { email: 'quyen@test.vn', password: 'matkhau123', display_name: 'Quyen' });
+const qCookie = cookieFrom(r.setCookie, 'stn_session');
+const qId = db.prepare('SELECT id FROM users WHERE email=?').get('quyen@test.vn').id;
+db.prepare("INSERT INTO entitlements (id, user_id, scope, scope_id, price_paid, payment_method, starts_at, expires_at, order_id, created_at) VALUES ('ent-cat-test', ?, 'category', 'cat-kinh-te', 0, 'test', '2026-12-01T00:00:00Z', '2027-01-01T00:00:00Z', NULL, '2026-12-01T00:00:00Z')").run(qId);
+r = await call(customer, 'GET', '/api/articles?lang=vi&category=kinh-te', null, qCookie);
+check('category entitlement unlocks its category in the list', r.data.items.length > 0 && r.data.items.every(a => a.unlocked), JSON.stringify(r.data.items.map(a => [a.slug, a.unlocked])));
+r = await call(customer, 'GET', '/api/articles?lang=vi&category=cong-nghe', null, qCookie);
+check('other categories stay locked', r.data.items.length > 0 && r.data.items.every(a => !a.unlocked), JSON.stringify(r.data.items.map(a => [a.slug, a.unlocked])));
+db.prepare("INSERT INTO entitlements (id, user_id, scope, scope_id, price_paid, payment_method, starts_at, expires_at, order_id, created_at) VALUES ('ent-site-test', ?, 'site', '', 0, 'test', '2026-12-01T00:00:00Z', '2027-01-01T00:00:00Z', NULL, '2026-12-01T00:00:00Z')").run(qId);
+r = await call(customer, 'GET', '/api/articles?lang=vi&limit=12', null, qCookie);
+check('site entitlement unlocks everything in the list', r.data.items.length === 12 && r.data.items.every(a => a.unlocked), 'unlocked=' + r.data.items.filter(a => a.unlocked).length);
+const custSrc13 = readFileSync(new URL('./customer/worker.js', import.meta.url), 'utf8');
+check('no second articles call per switch', !custSrc13.includes('loadLatest'));
+check('latest grid rendered from the same response', custSrc13.includes('d.items.slice(0, 9).map(cardHTML)'));
+check('loading state shown on switch', custSrc13.includes('Đang tải bài viết'));
+check('list thumbnails use w=800', custSrc13.includes("a.image_url.replace('w=1200', 'w=800')"));
+check('settings cache present', custSrc13.includes('settingsCache') && custSrc13.includes('Date.now() - settingsCache.at < 30000'));
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

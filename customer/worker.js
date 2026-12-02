@@ -170,12 +170,17 @@ function daysRemaining(expiresAt) {
 }
 
 // ------------------------------------------------------------------ settings
+// Settings change rarely; cache them briefly per isolate so the hot list
+// endpoints do not pay a D1 round trip for the settings table on every call.
+// Admin edits take at most 30s to show on the customer site.
+let settingsCache = { at: 0, data: null };
 async function getSettings(env) {
+  if (settingsCache.data && Date.now() - settingsCache.at < 30000) return settingsCache.data;
   const rows = await env.DB.prepare('SELECT key, value FROM settings').all();
   const s = {};
   for (const r of (rows.results || [])) s[r.key] = r.value;
   const num = (k, d) => { const v = parseInt(s[k], 10); return Number.isFinite(v) ? v : d; };
-  return {
+  const out = {
     siteNameVi: s.site_name_vi || 'Shop Trick New',
     siteNameEn: s.site_name_en || 'Shop Trick New',
     priceArticleRegular: num('price_article_regular', 5000),
@@ -201,6 +206,8 @@ async function getSettings(env) {
     walletMinTopup: num('wallet_min_topup', 20000),
     recommendedCount: num('recommended_count', 3),
   };
+  settingsCache = { at: Date.now(), data: out };
+  return out;
 }
 function publicSettings(s) {
   return {
@@ -408,11 +415,20 @@ async function listArticles(env, url, user, settings) {
   binds.push(limit, offset);
   const rows = await env.DB.prepare(sql).bind(...binds).all();
   const now = nowISO();
+  // One entitlements query for the whole page (was one per article — the same
+  // query repeated 12 times — which made every list call slow when logged in).
+  let ents = [];
+  if (user) {
+    const er = await env.DB.prepare(
+      "SELECT * FROM entitlements WHERE user_id = ? AND expires_at > ? ORDER BY expires_at DESC"
+    ).bind(user.id, now).all();
+    ents = er.results || [];
+  }
   const items = [];
   for (const a of (rows.results || [])) {
     let unlocked = false, expiresAt = null;
     if (user) {
-      const e = await findValidEntitlement(env, user.id, a);
+      const e = ents.find(e => e.scope === 'site' || e.scope === 'daypass' || (e.scope === 'category' && e.scope_id === a.category_id) || (e.scope === 'article' && e.scope_id === a.id));
       if (e) { unlocked = true; expiresAt = e.expires_at; }
     }
     items.push({
@@ -946,7 +962,9 @@ function coverClass(id) { var n = 0; for (var i = 0; i < id.length; i++) n += id
 function authorLabel(name) { return name === 'Ban biên tập' ? t('Ban biên tập', 'Editorial Board') : name; }
 function coverHTML(a, inner) {
   inner = inner || '';
-  if (a.image_url) return '<div class="cover has-img"><img src="' + esc(a.image_url) + '" alt="" loading="lazy" onerror="this.remove()">' + inner + '</div>';
+  // List/hero thumbnails need only w=800; the full w=1200 image is kept
+  // for the article detail view.
+  if (a.image_url) return '<div class="cover has-img"><img src="' + esc(a.image_url.replace('w=1200', 'w=800')) + '" alt="" loading="lazy" onerror="this.remove()">' + inner + '</div>';
   return '<div class="cover ' + coverClass(a.id) + '">' + inner + '</div>';
 }
 function lockBadge(a) {
@@ -1008,15 +1026,30 @@ function renderHome(data) {
     document.getElementById('freeNote').textContent = t('Mỗi tháng bạn được đọc miễn phí ', 'You get ') + s.freeArticlesPerMonth + t(' bài đầy đủ. Bài chưa mở khóa vẫn xem được ', ' free full articles per month. Locked articles still show the first ') + s.freePreviewPercent + t('% nội dung.', '% of the content.');
   }
 }
-function loadLatest() {
-  var q = '/api/articles?lang=' + state.lang + '&limit=9' + (state.current !== 'all' ? '&category=' + encodeURIComponent(state.current) : '');
-  api(q).then(function (d) {
-    if (d.ok) document.getElementById('latestGrid').innerHTML = d.items.map(cardHTML).join('') || '<p class="meta">' + t('Chưa có bài viết.', 'No articles yet.') + '</p>';
-  });
+function homeLoadError() {
+  var msg = '<p class="meta">' + t('Không tải được bài viết. Hãy thử lại.', 'Could not load articles. Please retry.') + '</p>';
+  document.getElementById('featuredBox').innerHTML = '<div class="panel">' + msg + '</div>';
+  document.getElementById('newList').innerHTML = msg;
+  document.getElementById('hotList').innerHTML = msg;
+  document.getElementById('recGrid').innerHTML = msg;
+  document.getElementById('latestGrid').innerHTML = msg;
 }
 function loadHome() {
-  api('/api/articles?lang=' + state.lang + '&limit=12' + (state.current !== 'all' ? '&category=' + encodeURIComponent(state.current) : '')).then(function (d) { if (d.ok) renderHome(d); });
-  loadLatest();
+  // Answer the tap at once with a loading state, then a single API call.
+  // (Before: two parallel /api/articles calls per switch and the UI sat on
+  // stale content until both returned.)
+  var loading = '<p class="meta">' + t('Đang tải bài viết…', 'Loading articles…') + '</p>';
+  document.getElementById('featuredBox').innerHTML = '<div class="panel">' + loading + '</div>';
+  document.getElementById('newList').innerHTML = loading;
+  document.getElementById('hotList').innerHTML = loading;
+  document.getElementById('recGrid').innerHTML = loading;
+  document.getElementById('latestGrid').innerHTML = loading;
+  api('/api/articles?lang=' + state.lang + '&limit=12' + (state.current !== 'all' ? '&category=' + encodeURIComponent(state.current) : '')).then(function (d) {
+    if (!d.ok) { homeLoadError(); return; }
+    renderHome(d);
+    // The 9 newest are the first 9 of this same 12-item response — no second call.
+    document.getElementById('latestGrid').innerHTML = d.items.slice(0, 9).map(cardHTML).join('') || '<p class="meta">' + t('Chưa có bài viết.', 'No articles yet.') + '</p>';
+  }).catch(function () { homeLoadError(); });
 }
 function showView(name) {
   document.getElementById('homeView').hidden = name !== 'home';
