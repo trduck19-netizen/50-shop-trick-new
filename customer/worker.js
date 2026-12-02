@@ -220,28 +220,29 @@ async function doUnlock(env, user, body, settings, request) {
   // body: { scope, scope_id, payment_method } — payment_method: wallet | sepay | momo | zalopay | vnpay
   const scope = body.scope;
   const scopeId = body.scope_id || '';
-  if (!['article', 'category', 'site', 'daypass'].includes(scope)) return bad('Hình thức mở khóa không hợp lệ.');
+  const lang = body.lang === 'en' ? 'en' : 'vi';
+  if (!['article', 'category', 'site', 'daypass'].includes(scope)) return bad(lang === 'en' ? 'Invalid unlock type.' : 'Hình thức mở khóa không hợp lệ.');
   const method = body.payment_method || 'wallet';
-  if (!['wallet', 'sepay', 'momo', 'zalopay', 'vnpay'].includes(method)) return bad('Cổng thanh toán không hợp lệ.');
+  if (!['wallet', 'sepay', 'momo', 'zalopay', 'vnpay'].includes(method)) return bad(lang === 'en' ? 'Invalid payment gateway.' : 'Cổng thanh toán không hợp lệ.');
 
   // Resolve price + duration from settings (never trust the client price).
   let price = 0, ms = 0, label = '';
   if (scope === 'article') {
     const a = await env.DB.prepare('SELECT * FROM articles WHERE id = ?').bind(scopeId).first();
-    if (!a) return bad('Không tìm thấy bài viết.', 404);
+    if (!a) return bad(lang === 'en' ? 'Article not found.' : 'Không tìm thấy bài viết.', 404);
     price = a.price_type === 'indepth' ? settings.priceArticleIndepth : settings.priceArticleRegular;
-    ms = settings.durationArticleDays * 86400000; label = 'Mở 1 bài viết';
+    ms = settings.durationArticleDays * 86400000; label = lang === 'en' ? 'Unlock 1 article' : 'Mở 1 bài viết';
   } else if (scope === 'category') {
     const c = await env.DB.prepare('SELECT * FROM categories WHERE id = ?').bind(scopeId).first();
-    if (!c) return bad('Không tìm thấy danh mục.', 404);
-    price = settings.priceCategoryMonth; ms = settings.durationCategoryDays * 86400000; label = 'Mở 1 danh mục';
+    if (!c) return bad(lang === 'en' ? 'Category not found.' : 'Không tìm thấy danh mục.', 404);
+    price = settings.priceCategoryMonth; ms = settings.durationCategoryDays * 86400000; label = lang === 'en' ? 'Unlock 1 category' : 'Mở 1 danh mục';
   } else if (scope === 'site') {
     const plan = body.plan || 'month';
-    if (plan === 'quarter') { price = settings.priceSiteQuarter; ms = settings.durationSiteQuarterDays * 86400000; label = 'Gói toàn trang 3 tháng'; }
-    else if (plan === 'year') { price = settings.priceSiteYear; ms = settings.durationSiteYearDays * 86400000; label = 'Gói toàn trang 1 năm'; }
-    else { price = settings.priceSiteMonth; ms = settings.durationSiteMonthDays * 86400000; label = 'Gói toàn trang 1 tháng'; }
+    if (plan === 'quarter') { price = settings.priceSiteQuarter; ms = settings.durationSiteQuarterDays * 86400000; label = lang === 'en' ? 'Whole-site plan, 3 months' : 'Gói toàn trang 3 tháng'; }
+    else if (plan === 'year') { price = settings.priceSiteYear; ms = settings.durationSiteYearDays * 86400000; label = lang === 'en' ? 'Whole-site plan, 1 year' : 'Gói toàn trang 1 năm'; }
+    else { price = settings.priceSiteMonth; ms = settings.durationSiteMonthDays * 86400000; label = lang === 'en' ? 'Whole-site plan, 1 month' : 'Gói toàn trang 1 tháng'; }
   } else if (scope === 'daypass') {
-    price = settings.priceDaypass; ms = settings.durationDaypassHours * 3600000; label = 'Vé ngày toàn trang';
+    price = settings.priceDaypass; ms = settings.durationDaypassHours * 3600000; label = lang === 'en' ? 'Day pass, whole site' : 'Vé ngày toàn trang';
   }
 
   const orderId = uid('ord');
@@ -256,14 +257,14 @@ async function doUnlock(env, user, body, settings, request) {
     return json({
       ok: true, stub: true, requires_payment: true, order_id: orderId,
       provider: method, amount: price, label,
-      message: 'Cổng ' + method.toUpperCase() + ' đang ở chế độ thử nghiệm (stub). Trong bản chính thức, hệ thống sẽ tạo mã QR / liên kết thanh toán thật và xác nhận qua webhook. Bạn có thể nạp ví để mua ngay.',
+      message: lang === 'en' ? 'The ' + method.toUpperCase() + ' gateway is in demo mode (stub). In production, the system will generate a real QR code / payment link and confirm via webhook. You can top up your wallet to buy now.' : 'Cổng ' + method.toUpperCase() + ' đang ở chế độ thử nghiệm (stub). Trong bản chính thức, hệ thống sẽ tạo mã QR / liên kết thanh toán thật và xác nhận qua webhook. Bạn có thể nạp ví để mua ngay.',
     });
   }
 
   // Wallet purchase: check balance, deduct, create entitlement. One batch.
   const fresh = await env.DB.prepare('SELECT wallet_balance FROM users WHERE id = ?').bind(user.id).first();
   if (!fresh || fresh.wallet_balance < price) {
-    return json({ ok: false, error: 'Số dư ví không đủ. Vui lòng nạp thêm.', need_topup: true, amount: price, balance: fresh ? fresh.wallet_balance : 0 }, 402);
+    return json({ ok: false, error: lang === 'en' ? 'Insufficient wallet balance. Please top up.' : 'Số dư ví không đủ. Vui lòng nạp thêm.', need_topup: true, amount: price, balance: fresh ? fresh.wallet_balance : 0 }, 402);
   }
   const startsAt = now;
   const expiresAt = new Date(Date.now() + ms).toISOString();
@@ -325,7 +326,7 @@ async function articleDetail(env, slug, url, user, settings) {
   const row = await env.DB.prepare(
     "SELECT a.*, t.title, t.excerpt, t.content, c.slug AS category_slug, c.name_vi AS cat_vi, c.name_en AS cat_en FROM articles a JOIN article_translations t ON t.article_id = a.id AND t.lang = ? JOIN categories c ON c.id = a.category_id WHERE a.slug = ? AND a.status = 'published'"
   ).bind(lang, slug).first();
-  if (!row) return bad('Không tìm thấy bài viết.', 404);
+  if (!row) return bad(lang === 'en' ? 'Article not found.' : 'Không tìm thấy bài viết.', 404);
   await env.DB.prepare('UPDATE articles SET view_count = view_count + 1 WHERE id = ?').bind(row.id).run();
   let unlocked = false, entitlement = null;
   if (user) {
@@ -387,13 +388,14 @@ async function handleApi(env, request, url, settings) {
     const { user, error } = await requireUser(env, request);
     if (error) return error;
     const slug = freeMatch[1];
+    const lang = url.searchParams.get('lang') === 'en' ? 'en' : 'vi';
     const row = await env.DB.prepare('SELECT * FROM articles WHERE slug = ? AND status = ?').bind(slug, 'published').first();
-    if (!row) return bad('Không tìm thấy bài viết.', 404);
+    if (!row) return bad(lang === 'en' ? 'Article not found.' : 'Không tìm thấy bài viết.', 404);
     const mk = monthKey(new Date());
     const fresh = await env.DB.prepare('SELECT free_articles_used, free_articles_month FROM users WHERE id = ?').bind(user.id).first();
     const used = (fresh.free_articles_month === mk) ? fresh.free_articles_used : 0;
     if (used >= settings.freeArticlesPerMonth) {
-      return json({ ok: false, error: 'Bạn đã dùng hết ' + settings.freeArticlesPerMonth + ' bài đọc miễn phí trong tháng này.' }, 402);
+      return json({ ok: false, error: lang === 'en' ? 'You have used all ' + settings.freeArticlesPerMonth + ' free reads this month.' : 'Bạn đã dùng hết ' + settings.freeArticlesPerMonth + ' bài đọc miễn phí trong tháng này.' }, 402);
     }
     const already = await findValidEntitlement(env, user.id, row);
     if (already) return json({ ok: true, already_unlocked: true });
@@ -413,12 +415,12 @@ async function handleApi(env, request, url, settings) {
     let article = null;
     if (scope === 'article') {
       article = await env.DB.prepare('SELECT * FROM articles WHERE id = ?').bind(body.scope_id || '').first();
-      if (!article) return bad('Không tìm thấy bài viết.', 404);
+      if (!article) return bad(lang === 'en' ? 'Article not found.' : 'Không tìm thấy bài viết.', 404);
     } else if (scope === 'category') {
       article = { id: '', category_id: body.scope_id || '', price_type: 'regular' };
     } else if (scope === 'site' || scope === 'daypass') {
       article = { id: '', category_id: '', price_type: 'regular' };
-    } else return bad('Hình thức mở khóa không hợp lệ.');
+    } else return bad(lang === 'en' ? 'Invalid unlock type.' : 'Hình thức mở khóa không hợp lệ.');
     const lang = body.lang === 'en' ? 'en' : 'vi';
     const offers = unlockOffer(article, settings, lang);
     const offer = offers.find(o => o.scope === scope) || offers[0];
@@ -436,11 +438,12 @@ async function handleApi(env, request, url, settings) {
     const { user, error } = await requireUser(env, request);
     if (error) return error;
     const body = await readJson(request);
+    const lang = body.lang === 'en' ? 'en' : 'vi';
     const amount = parseInt(body.amount, 10);
     if (!Number.isFinite(amount) || amount < settings.walletMinTopup) {
-      return bad('Số tiền nạp tối thiểu là ' + vnd(settings.walletMinTopup) + '.');
+      return bad(lang === 'en' ? 'Minimum top-up is ' + vnd(settings.walletMinTopup) + '.' : 'Số tiền nạp tối thiểu là ' + vnd(settings.walletMinTopup) + '.');
     }
-    if (amount > 5000000) return bad('Số tiền nạp tối đa là 5.000.000đ mỗi lần.');
+    if (amount > 5000000) return bad(lang === 'en' ? 'Maximum top-up is 5,000,000đ per transaction.' : 'Số tiền nạp tối đa là 5.000.000đ mỗi lần.');
     // STUB: no real payment is taken here. In production this endpoint is
     // replaced by the SePay / MoMo webhook confirming a real transfer.
     const now = nowISO();
@@ -452,7 +455,7 @@ async function handleApi(env, request, url, settings) {
       env.DB.prepare("INSERT INTO orders (id, user_id, type, scope, scope_id, amount, status, payment_provider, paid_at, created_at) VALUES (?, ?, 'wallet_topup', '', '', ?, 'paid', 'stub', ?, ?)").bind(orderId, user.id, amount, now, now),
       env.DB.prepare('INSERT INTO wallet_ledger (id, user_id, amount, balance_after, kind, ref_id, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(uid('led'), user.id, amount, newBalance, 'topup', orderId, 'Nạp ví (thử nghiệm - stub)', now),
     ]);
-    return json({ ok: true, stub: true, balance: newBalance, message: 'Đã cộng ' + vnd(amount) + ' vào ví (chế độ thử nghiệm, chưa trừ tiền thật).' });
+    return json({ ok: true, stub: true, balance: newBalance, message: lang === 'en' ? 'Added ' + vnd(amount) + ' to your wallet (demo mode, no real money taken).' : 'Đã cộng ' + vnd(amount) + ' vào ví (chế độ thử nghiệm, chưa trừ tiền thật).' });
   }
 
   if (path === '/api/auth/register' && method === 'POST') {
@@ -877,6 +880,7 @@ function coversExpect(a, e) {
   return false;
 }
 function openArticle(slug, expect, attempt) {
+  state.articleSlug = slug;
   attempt = attempt || 0;
   api('/api/articles/' + slug + '?lang=' + state.lang).then(function (d) {
     if (!d.ok) { toast(d.error || 'Không mở được bài.'); return; }
@@ -906,7 +910,7 @@ function openArticle(slug, expect, attempt) {
 }
 function goHome() { showView('home'); loadHome(); }
 function claimFree(slug) {
-  api('/api/articles/' + slug + '/free-claim', { method: 'POST' }).then(function (d) {
+  api('/api/articles/' + slug + '/free-claim?lang=' + state.lang, { method: 'POST' }).then(function (d) {
     if (!d.ok) { toast(d.error || 'Không dùng được lượt miễn phí.'); return; }
     toast(t('Đã mở bài bằng lượt đọc miễn phí.', 'Opened with your free read.'));
     openArticle(slug, d.entitlement);
@@ -935,7 +939,7 @@ function showNotice(slug, idx) {
   });
 }
 function payUnlock(scope, scopeId, slug) {
-  api('/api/unlock', { method: 'POST', body: JSON.stringify({ scope: scope, scope_id: scopeId, payment_method: 'wallet' }) }).then(function (d) {
+  api('/api/unlock', { method: 'POST', body: JSON.stringify({ scope: scope, scope_id: scopeId, payment_method: 'wallet', lang: state.lang }) }).then(function (d) {
     if (!d.ok) { if (d.need_topup) { closeModal(); openWallet(); } toast(d.error || 'Mua không thành công.'); return; }
     closeModal();
     toast(t('Mở khóa thành công. Hạn đọc đến ', 'Unlocked. Access until ') + fmtDate(d.entitlement.expires_at));
@@ -975,7 +979,7 @@ function openWallet() {
 }
 function doTopup() {
   var amount = parseInt(document.getElementById('topupAmount').value, 10);
-  api('/api/wallet/topup', { method: 'POST', body: JSON.stringify({ amount: amount }) }).then(function (d) {
+  api('/api/wallet/topup', { method: 'POST', body: JSON.stringify({ amount: amount, lang: state.lang }) }).then(function (d) {
     if (!d.ok) { toast(d.error || 'Nạp không thành công.'); return; }
     closeModal(); refreshMe(); toast(d.message || t('Đã nạp ví.', 'Wallet topped up.'));
   });
@@ -1035,7 +1039,10 @@ function setLang(lang) {
   document.getElementById('orderTitle').textContent = t('Lịch sử đơn hàng', 'Order history');
   document.getElementById('logoutBtn2').textContent = t('Đăng xuất', 'Sign out');
   document.getElementById('siteFoot').textContent = t('Shop Trick New — Tin tức trả phí. Bài lấy nguồn được viết lại và ghi nguồn rõ ràng. Nội dung đầy đủ chỉ hiển thị sau khi mở khóa và còn thời hạn.', 'Shop Trick New — Paywalled news. Sourced articles are rewritten with clear attribution. Full content is shown only after unlocking and while access is valid.');
-  loadCategories(); loadHome();
+  loadCategories();
+  if (!document.getElementById('articleView').hidden && state.articleSlug) openArticle(state.articleSlug);
+  else if (!document.getElementById('accountView').hidden && state.user) openAccount();
+  else loadHome();
 }
 document.getElementById('langBtn').addEventListener('click', function () { setLang(state.lang === 'vi' ? 'en' : 'vi'); });
 document.getElementById('logoutBtn2').addEventListener('click', function () {

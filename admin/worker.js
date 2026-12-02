@@ -281,9 +281,9 @@ async function handleAdminApi(env, request, url, ctx) {
   if (path === '/api/admin/articles' && method === 'GET') {
     const lang = url.searchParams.get('lang') === 'en' ? 'en' : 'vi';
     const rows = await env.DB.prepare(
-      "SELECT a.*, t.title, t.excerpt, c.slug AS category_slug FROM articles a JOIN article_translations t ON t.article_id = a.id AND t.lang = ? JOIN categories c ON c.id = a.category_id ORDER BY a.published_at DESC LIMIT 100"
+      "SELECT a.*, t.title, t.excerpt, c.slug AS category_slug, c.name_vi AS category_name_vi, c.name_en AS category_name_en FROM articles a JOIN article_translations t ON t.article_id = a.id AND t.lang = ? JOIN categories c ON c.id = a.category_id ORDER BY a.published_at DESC LIMIT 100"
     ).bind(lang).all();
-    return json({ ok: true, items: rows.results || [] });
+    return json({ ok: true, items: (rows.results || []).map(function (r) { r.category_name = lang === 'en' ? (r.category_name_en || r.category_name_vi) : (r.category_name_vi || r.category_name_en); return r; }) });
   }
   if (path === '/api/admin/articles' && method === 'POST') {
     const body = await readJson(request);
@@ -795,7 +795,7 @@ function loadArticles() {
       if (a.is_featured) flags.push('Nổi bật');
       if (a.is_hot) flags.push('Hot');
       if (a.is_recommended) flags.push('Đề cử');
-      h += '<tr><td>' + esc(a.title) + '<br><span style="color:var(--muted)">' + esc(a.slug) + '</span></td><td>' + esc(a.category_slug) + '</td><td>' + flags.join(', ') + '</td><td>' + esc(labelOf({ published: 'Đã xuất bản', draft: 'Nháp', archived: 'Đã lưu trữ' }, a.status)) + '</td>'
+      h += '<tr><td>' + esc(a.title) + '<br><span style="color:var(--muted)">' + esc(a.slug) + '</span></td><td>' + esc(a.category_name || a.category_slug) + '</td><td>' + flags.join(', ') + '</td><td>' + esc(labelOf({ published: 'Đã xuất bản', draft: 'Nháp', archived: 'Đã lưu trữ' }, a.status)) + '</td>'
         + '<td><button class="btn secondary small" onclick="toggleFlag(\\'' + a.id + '\\', \\'is_recommended\\', ' + (a.is_recommended ? 'false' : 'true') + ')">' + (a.is_recommended ? 'Bỏ đề cử' : 'Đề cử') + '</button> '
         + '<button class="btn secondary small" onclick="toggleFlag(\\'' + a.id + '\\', \\'is_featured\\', ' + (a.is_featured ? 'false' : 'true') + ')">' + (a.is_featured ? 'Bỏ nổi bật' : 'Nổi bật') + '</button> '
         + '<button class="btn danger small" onclick="deleteArticle(\\'' + a.id + '\\')">Xóa</button></td></tr>';
