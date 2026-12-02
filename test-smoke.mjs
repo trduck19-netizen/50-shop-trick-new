@@ -255,5 +255,22 @@ r = await call(customer, 'GET', '/api/articles/' + SLUG + '?lang=vi', null, view
 const viewsAfter2 = db.prepare("SELECT view_count AS n FROM articles WHERE slug=?").get(SLUG).n;
 check('second view from same browser not counted (F15)', viewsAfter2 === viewsAfter1, 'after1=' + viewsAfter1 + ' after2=' + viewsAfter2);
 
+// 12. Typography / readability (user report 2026-12-02): code-level checks
+// that the fixes landed in both workers' CSS/JS.
+const custSrc = readFileSync(new URL('./customer/worker.js', import.meta.url), 'utf8');
+const admSrc = readFileSync(new URL('./admin/worker.js', import.meta.url), 'utf8');
+check('customer muted text darkened', custSrc.includes('--muted:#57534a'));
+check('customer meta text 14px', custSrc.includes('.meta{font-size:14px'));
+check('customer card excerpt 15px', custSrc.includes('.card-body p{color:var(--muted);font-size:15px'));
+check('customer hero excerpt 16px', custSrc.includes('.hero-body p{color:var(--muted);font-size:16px'));
+check('customer article column narrowed to 680px', custSrc.includes('.article-view{padding:24px 0 40px;max-width:680px}'));
+check('admin muted text darkened', admSrc.includes('--muted:#57534a'));
+check('admin body 16px/1.6', admSrc.includes('font-size:16px;line-height:1.6;'));
+check('admin table 15px', admSrc.includes('table{width:100%;border-collapse:collapse;font-size:15px}'));
+check('admin badge has flex gap (no overlap)', admSrc.includes('.badge{display:inline-flex;align-items:center;gap:4px'));
+check('admin articles table no-wrap rule', admSrc.includes('.articles td:nth-child(4),.articles td:last-child{white-space:nowrap}'));
+check('admin articles table carries the class', admSrc.includes("'<table class=\"articles\"><tr><th>Tiêu đề</th>"));
+check('login card not re-shown after entering app', admSrc.includes("if (document.getElementById('appView').hidden) document.getElementById('loginView').hidden = false;"));
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

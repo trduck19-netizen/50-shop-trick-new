@@ -600,13 +600,13 @@ async function handleAdminApi(env, request, url, ctx) {
 
 // ------------------------------------------------------------------ admin HTML
 const ADMIN_CSS = `
-:root{--bg:#faf9f6;--surface:#fff;--surface-muted:#f3f1ec;--text:#1c1a17;--muted:#6b6660;
+:root{--bg:#faf9f6;--surface:#fff;--surface-muted:#f3f1ec;--text:#1c1a17;--muted:#57534a;
 --border:#e6e2da;--accent:#b3261e;--accent-ink:#fff;--gold:#8a6d1b;--green:#1d6b3c;
 --radius-outer:16px;--radius-inner:8px;
 --shadow-1:0 1px 2px oklch(0 0 0 / .06),0 4px 16px oklch(0 0 0 / .06);
 --shadow-2:0 2px 6px oklch(0 0 0 / .08),0 16px 40px oklch(0 0 0 / .12);--ease:cubic-bezier(.2,0,0,1)}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font-family:"Be Vietnam Pro",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:15px;line-height:1.55;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--text);font-family:"Be Vietnam Pro",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:16px;line-height:1.6;-webkit-tap-highlight-color:transparent}
 h1,h2,h3{font-family:Georgia,"Noto Serif",serif;line-height:1.3;margin:0 0 8px}
 a{color:inherit}
 button{font:inherit;cursor:pointer;background:none;border:0;transition-property:transform,opacity,background-color;transition-duration:150ms;transition-timing-function:ease-out}
@@ -620,7 +620,7 @@ input,select,textarea{font:inherit;color:inherit}
 .btn{display:inline-flex;align-items:center;gap:8px;padding:9px 16px;border-radius:999px;font-weight:600;background:var(--accent);color:var(--accent-ink);border:1px solid transparent;transition-property:transform,opacity,background-color;transition-duration:150ms;transition-timing-function:ease-out}
 .btn.secondary{background:var(--surface);color:var(--text);border-color:var(--border)}
 .btn.danger{background:#fff;color:var(--accent);border-color:var(--accent)}
-.btn.small{padding:6px 12px;font-size:13px}
+.btn.small{padding:6px 12px;font-size:14px}
 .btn:disabled{opacity:.5;cursor:not-allowed;transform:none}
 @media (hover:hover){ .btn:hover:not(:disabled){opacity:.92} }
 .layout{display:grid;grid-template-columns:220px 1fr;gap:20px;padding:20px 0 40px}
@@ -633,21 +633,22 @@ input,select,textarea{font:inherit;color:inherit}
 .stat-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px}
 .stat{background:var(--surface);border-radius:var(--radius-outer);padding:16px;border:1px solid transparent;box-shadow:var(--shadow-1)}
 .stat .n{font-size:26px;font-weight:700;font-family:Georgia,serif}
-.stat .l{color:var(--muted);font-size:13px}
-table{width:100%;border-collapse:collapse;font-size:14px}
-th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--border);vertical-align:top}
+.stat .l{color:var(--muted);font-size:14px}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--border);vertical-align:middle}
 th{color:var(--muted);font-weight:600}
+.articles td:nth-child(4),.articles td:last-child{white-space:nowrap}
 .field{margin:10px 0}
-.field label{display:block;font-weight:600;font-size:13px;margin-bottom:5px}
+.field label{display:block;font-weight:600;font-size:14px;margin-bottom:5px}
 .field input,.field select,.field textarea{width:100%;padding:9px 11px;border:1px solid var(--border);border-radius:var(--radius-inner);background:var(--surface)}
 .field textarea{min-height:120px;resize:vertical}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-.badge{display:inline-flex;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:700;background:var(--surface-muted)}
+.badge{display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:999px;font-size:13px;font-weight:700;background:var(--surface-muted)}
 .badge.red{background:#fdeceb;color:var(--accent)}
 .badge.green{background:#e6f4ea;color:var(--green)}
 .badge.gold{background:#fff4d6;color:var(--gold)}
-.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;word-break:break-all}
-.notice{border:1px solid var(--border);border-radius:12px;padding:12px 14px;background:var(--surface-muted);font-size:14px}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:14px;word-break:break-all}
+.notice{border:1px solid var(--border);border-radius:12px;padding:12px 14px;background:var(--surface-muted);font-size:15px}
 .warn{color:var(--gold);font-weight:600}
 .modal-back{position:fixed;inset:0;background:oklch(0 0 0 / .5);display:none;align-items:flex-start;justify-content:center;padding:24px 16px;z-index:100;overflow-y:auto;overscroll-behavior:contain}
 .modal-back.open{display:flex}
@@ -675,14 +676,14 @@ const ADMIN_BODY = `
       <div class="field"><label>Email</label><input id="loginEmail" type="email" autocomplete="username"></div>
       <div class="field"><label>Mật khẩu</label><input id="loginPass" type="password" autocomplete="current-password"></div>
       <button class="btn" onclick="doLogin()">Đăng nhập</button>
-      <p style="color:var(--muted);font-size:13px" id="loginErr"></p>
+      <p style="color:var(--muted);font-size:14px" id="loginErr"></p>
     </div>
   </div>
 </div>
 <div id="appView" hidden>
   <header class="topbar"><div class="wrap topbar-in">
     <span class="brand">Shop Trick <span>New</span> · Admin</span>
-    <span style="margin-left:auto;color:var(--muted);font-size:13px" id="adminWho"></span>
+    <span style="margin-left:auto;color:var(--muted);font-size:14px" id="adminWho"></span>
     <button class="btn secondary small" onclick="doLogout()">Đăng xuất</button>
   </div></header>
   <div class="wrap layout">
@@ -910,7 +911,7 @@ function loadArticles() {
   api('/api/admin/articles?lang=vi').then(function (d) {
     if (!d.ok) return;
     S.articles = d.items;
-    var h = '<table><tr><th>Tiêu đề</th><th>Mục</th><th>Cờ</th><th>Trạng thái</th><th></th></tr>';
+    var h = '<table class="articles"><tr><th>Tiêu đề</th><th>Mục</th><th>Cờ</th><th>Trạng thái</th><th></th></tr>';
     d.items.forEach(function (a) {
       var flags = [];
       if (a.is_featured) flags.push('Nổi bật');
@@ -1114,7 +1115,9 @@ function saveSettings() {
 }
 api('/api/admin/setup-status').then(function (d) {
   if (d.ok && d.needs_setup) { document.getElementById('setupBox').hidden = false; }
-  document.getElementById('loginView').hidden = false;
+  // Do not re-show the login card if /api/admin/me already put us in the app
+  // (the two requests race; whichever resolves last used to win).
+  if (document.getElementById('appView').hidden) document.getElementById('loginView').hidden = false;
 });
 api('/api/admin/me').then(function (d) {
   if (d.ok && d.user) enterApp(d.user);

@@ -54,3 +54,11 @@ Lưu ý kỹ thuật:
 - Lỗi 500 trả thông báo chung + code internal_error, lỗi thật chỉ ghi console.error phía server.
 - Smoke 61/61 (thêm 10 case: mua trùng ví/cổng, headers, 500 chung).
 - Kiểm live: headers đủ cả 2 trang; tài khoản test f3-test-20261202 mua art-03 lần 1 trừ 5.000đ (100k→95k), lần 2 ví vẫn 95k + already_unlocked, SePay mua lại cũng already_unlocked; cookie hỏng trả 500 chung, không lộ chi tiết nội bộ.
+
+## 2026-12-02 ~21:10 VN — F4 CSRF + F8 + F9 + F11 + F13 + F14 + F15 (commit c311302)
+- F4: mọi POST/PUT/DELETE kiểm tra Origin/Referer phải trùng origin của trang (trình duyệt luôn gửi Origin khi POST); request không Origin (curl, API key) vẫn chạy. F8: IP allowlist fail-closed — key có giới hạn IP mà không xác định được IP thì chặn; chỉ tin CF-Connecting-IP. F9: tạo/xoay/thu hồi/xóa API key chỉ cho phiên đăng nhập bằng mật khẩu; API key chỉ còn xem danh sách/nhật ký.
+- F11: 1 phiên/tài khoản — đăng nhập mới hủy mọi phiên cũ cùng tài khoản (đăng nhập máy khác đẩy phiên cũ ra, chống chia sẻ tài khoản trả phí); phiên hết hạn được xóa khi đăng nhập và khi gặp lại. F13: free-claim bằng 1 UPDATE có điều kiện (used < giới hạn) + kiểm tra số dòng đổi, không vượt giới hạn tháng dù gọi song song.
+- F14: recommended_count bắt 1–10 trong nhánh số (trước đây nhánh này không bao giờ chạy); chỉ key trong allowlist mới ghi được vào settings, key lạ bị bỏ qua. F15: parseCookies không crash với cookie hỏng; view_count chỉ đếm 1 lần/trình duyệt/ngày (cookie stn_viewed); tạo admin lần đầu dùng INSERT ... WHERE NOT EXISTS (chống 2 lần gọi cùng lúc); compatibility_date lên 2026-11-01; bật Workers Observability.
+- F12 (đăng ký chưa xác minh email / chưa CAPTCHA) CHƯA làm — cần khóa Turnstile + dịch vụ gửi email, Wilson phải cung cấp/quyết trước.
+- Smoke 87/87 (thêm 26 case, mục 11 mới; test cookie hỏng đổi từ 500 chung sang 'bỏ qua, không crash').
+- Kiểm live: tài khoản test f4live-20261202 — POST khác origin → 403 'nguồn gốc không hợp lệ', không Origin vẫn chạy; free-claim đủ 3 bài → bài thứ 4 trả 402; đăng nhập lần 2 làm phiên cũ chết (me → user null), phiên mới sống; xem bài 2 lần cùng trình duyệt view_count giữ nguyên 9; API key tạo key mới → 403, recommended_count 999 → 400, key lạ → updated 0. F8 chỉ kiểm ở smoke (3 case) — kiểm live cần tạo key có allowlist qua giao diện admin (trình duyệt), chưa làm.
