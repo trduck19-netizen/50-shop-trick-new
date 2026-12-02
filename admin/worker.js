@@ -239,8 +239,17 @@ const NUMERIC_SETTINGS = new Set([
 ]);
 const FLAG_SETTINGS = new Set([
   'popup_enabled', 'popup_show_price', 'popup_show_days', 'popup_show_expiry', 'popup_show_warning',
+  'sepay_enabled',
 ]);
-const ALLOWED_SETTINGS = new Set([...NUMERIC_SETTINGS, ...FLAG_SETTINGS, 'site_name_vi', 'site_name_en']);
+const TEXT_SETTINGS = new Set([
+  'sepay_bank_account', 'sepay_bank', 'sepay_account_holder', 'sepay_payment_prefix',
+  'sepay_webhook_secret', 'sepay_webhook_api_key', 'sepay_api_token', 'sepay_api_base_url',
+]);
+// Webhook/API secrets: only a password session may read or write them.
+// (F9 precedent: key management is session-only. An admin:full API key can
+// still set the non-secret SePay fields, but never the secrets.)
+const SECRET_SETTINGS = new Set(['sepay_webhook_secret', 'sepay_webhook_api_key', 'sepay_api_token']);
+const ALLOWED_SETTINGS = new Set([...NUMERIC_SETTINGS, ...FLAG_SETTINGS, ...TEXT_SETTINGS, 'site_name_vi', 'site_name_en']);
 
 // ------------------------------------------------------------------ admin API
 
@@ -254,6 +263,41 @@ function csrfOriginOk(request) {
   const referer = request.headers.get('Referer') || '';
   if (referer) { try { return new URL(referer).origin === self; } catch { return false; } }
   return true;
+}
+// Mirror of the customer worker's fulfillPaidOrder (same behavior, same
+// idempotency: only the first caller flips pending -> paid). Kept in sync
+// with customer/worker.js — update both when the logic changes.
+async function fulfillPaidOrder(env, order, settings, providerRef) {
+  const num = (v, d) => { const n = parseInt(v, 10); return Number.isFinite(n) ? n : d; };
+  const now = nowISO();
+  const upd = await env.DB.prepare(
+    "UPDATE orders SET status = 'paid', provider_ref = ?, paid_at = ? WHERE id = ? AND status = 'pending'"
+  ).bind(providerRef || '', now, order.id).run();
+  if (!upd.meta || upd.meta.changes !== 1) return { ok: false, already: true };
+  if (order.type === 'wallet_topup') {
+    const fresh = await env.DB.prepare('SELECT wallet_balance FROM users WHERE id = ?').bind(order.user_id).first();
+    const newBalance = (fresh ? fresh.wallet_balance : 0) + order.amount;
+    await env.DB.batch([
+      env.DB.prepare('UPDATE users SET wallet_balance = ?, updated_at = ? WHERE id = ?').bind(newBalance, now, order.user_id),
+      env.DB.prepare('INSERT INTO wallet_ledger (id, user_id, amount, balance_after, kind, ref_id, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(uid('led'), order.user_id, order.amount, newBalance, 'topup', order.id, 'Nạp ví qua SePay', now),
+    ]);
+    return { ok: true, balance: newBalance };
+  }
+  let ms = 0;
+  if (order.type === 'article') ms = num(settings.duration_article_days, 30) * 86400000;
+  else if (order.type === 'category') ms = num(settings.duration_category_days, 30) * 86400000;
+  else if (order.type === 'daypass') ms = num(settings.duration_daypass_hours, 24) * 3600000;
+  else if (order.type === 'site') {
+    if (order.amount === num(settings.price_site_quarter, 249000)) ms = num(settings.duration_site_quarter_days, 90) * 86400000;
+    else if (order.amount === num(settings.price_site_year, 790000)) ms = num(settings.duration_site_year_days, 365) * 86400000;
+    else ms = num(settings.duration_site_month_days, 30) * 86400000;
+  }
+  const entId = uid('ent');
+  const expiresAt = new Date(Date.now() + ms).toISOString();
+  await env.DB.prepare(
+    'INSERT INTO entitlements (id, user_id, scope, scope_id, price_paid, payment_method, starts_at, expires_at, order_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).bind(entId, order.user_id, order.type, order.scope_id, order.amount, 'sepay', now, expiresAt, order.id, now).run();
+  return { ok: true, entitlement: { id: entId, scope: order.type, scope_id: order.scope_id, price_paid: order.amount, starts_at: now, expires_at: expiresAt } };
 }
 async function handleAdminApi(env, request, url, ctx) {
   const path = url.pathname;
@@ -470,11 +514,18 @@ async function handleAdminApi(env, request, url, ctx) {
 
   // ---- settings (prices, durations, popup, general) ----
   if (path === '/api/admin/settings' && method === 'GET') {
-    return json({ ok: true, settings: await getSettingsMap(env) });
+    const s = await getSettingsMap(env);
+    if (auth.apiKey) for (const k of SECRET_SETTINGS) if (s[k]) s[k] = '••••••••';
+    return json({ ok: true, settings: s });
   }
   if (path === '/api/admin/settings' && method === 'PUT') {
     const body = await readJson(request);
     const incoming = body.settings || body;
+    // SePay secrets are session-only (F9 precedent): an API key may set the
+    // non-secret SePay fields, but never the secrets.
+    if (auth.apiKey && Object.keys(incoming).some(k => SECRET_SETTINGS.has(k))) {
+      return bad('Khóa bí mật của SePay chỉ đổi được khi đăng nhập bằng mật khẩu quản trị.', 403);
+    }
     const now = nowISO();
     const stmts = [];
     for (const [key, raw] of Object.entries(incoming)) {
@@ -487,11 +538,37 @@ async function handleAdminApi(env, request, url, ctx) {
         value = String(n);
       } else if (FLAG_SETTINGS.has(key)) {
         value = (value === '1' || value === 'true' || value === true) ? '1' : '0';
+      } else if (TEXT_SETTINGS.has(key)) {
+        value = value.trim();
+        if (key === 'sepay_bank_account' && value && !/^[A-Za-z0-9]{6,19}$/.test(value)) return bad('Số tài khoản SePay chỉ gồm chữ và số, 6–19 ký tự.');
+        if (key === 'sepay_payment_prefix') { value = value.toUpperCase().replace(/[^A-Z0-9]/g, ''); if (!value || value.length > 6) return bad('Tiền tố mã thanh toán SePay: 2–6 ký tự chữ/số.'); }
+        if (key === 'sepay_bank') value = value.slice(0, 40);
+        if (key === 'sepay_account_holder') value = value.slice(0, 80);
+        if (key === 'sepay_api_base_url' && value && !value.startsWith('https://')) return bad('SePay API base URL phải bắt đầu bằng https://.');
       }
       stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at').bind(key, value, now));
     }
     if (stmts.length) await env.DB.batch(stmts);
     return json({ ok: true, updated: stmts.length });
+  }
+
+  // ---- SePay webhook log (read-only) ----
+  if (path === '/api/admin/sepay-webhooks' && method === 'GET') {
+    const rows = await env.DB.prepare('SELECT id, received_at, matched_order_id, status, note FROM sepay_webhooks ORDER BY received_at DESC LIMIT 20').all();
+    return json({ ok: true, items: rows.results || [] });
+  }
+  // ---- Manual confirm of a pending SePay order (missed webhook fallback).
+  // Session-only: confirming moves real money state, like key management.
+  if (path.startsWith('/api/admin/orders/') && path.endsWith('/confirm-paid') && method === 'POST') {
+    if (auth.apiKey) return bad('Xác nhận đã nhận tiền chỉ dùng được khi đăng nhập bằng mật khẩu quản trị.', 403);
+    const orderId = decodeURIComponent(path.slice('/api/admin/orders/'.length, -'/confirm-paid'.length));
+    const order = await env.DB.prepare("SELECT * FROM orders WHERE id = ? AND payment_provider = 'sepay'").bind(orderId).first();
+    if (!order) return bad('Không tìm thấy đơn SePay.', 404);
+    if (order.status !== 'pending') return bad('Đơn này không còn ở trạng thái chờ.', 400);
+    const settings = await getSettingsMap(env);
+    const res = await fulfillPaidOrder(env, order, settings, 'manual:' + (auth.admin ? auth.admin.email : 'admin'));
+    if (!res.ok) return bad('Đơn đã được xử lý trước đó.', 409);
+    return json({ ok: true, order_id: order.id, entitlement: res.entitlement || null, balance: res.balance ?? null });
   }
 
   // ---- users ----
@@ -749,7 +826,13 @@ const ADMIN_BODY = `
       </section>
       <section id="panel-users" hidden><div class="panel"><h2>Người dùng</h2><div id="userTable"></div></div></section>
       <section id="panel-payments" hidden><div class="panel"><h2>Đơn hàng &amp; thanh toán</h2>
-        <p style="color:var(--muted)">Thứ tự cổng: SePay VietQR trước, sau đó MoMo, ZaloPay, VNPay. Trong bản này các cổng ngoài ví đang ở chế độ stub — đơn được ghi lại ở trạng thái chờ, chưa trừ tiền thật. Webhook thật cần khóa merchant, xem SECURITY.md.</p>
+        <p style="color:var(--muted)">SePay đã chạy thật khi được bật ở dưới. MoMo, ZaloPay, VNPay vẫn ở chế độ stub — đơn được ghi lại ở trạng thái chờ, chưa trừ tiền thật.</p>
+        <h3 style="margin-top:16px">SePay — VietQR thật</h3>
+        <p style="color:var(--muted)">Điền tài khoản ngân hàng của bạn vào đây, lưu lại, rồi tạo webhook trên my.sepay.vn trỏ về URL bên dưới. Từ lúc đó, độc giả quét mã VietQR là tiền về thẳng tài khoản của bạn và đơn tự mở khóa — bạn không cần làm gì thêm.</p>
+        <div class="notice mono" id="sepayWebhookUrl"></div>
+        <div id="sepayForm"></div>
+        <button class="btn" onclick="saveSepay()">Lưu cài đặt SePay</button>
+        <div id="sepayLog" style="margin-top:16px"></div>
         <div id="orderTable"></div></div>
       </section>
       <section id="panel-apikeys" hidden><div class="panel"><h2>API Key — toàn quyền quản lý web</h2>
@@ -802,7 +885,7 @@ function showPanel(name) {
   if (name === 'pricing') loadPricing();
   if (name === 'popup') loadPopup();
   if (name === 'users') loadUsers();
-  if (name === 'payments') loadOrders();
+  if (name === 'payments') { loadOrders(); loadSepay(); }
   if (name === 'apikeys') loadApiKeys();
   if (name === 'settings') loadSettingsForm();
 }
@@ -1054,12 +1137,62 @@ function setUserLock(id, action) {
 function loadOrders() {
   api('/api/admin/orders').then(function (d) {
     if (!d.ok) return;
-    var h = '<table><tr><th>Đơn</th><th>Người mua</th><th>Loại</th><th>Số tiền</th><th>Cổng</th><th>Trạng thái</th><th>Ngày</th></tr>';
+    var h = '<table><tr><th>Đơn</th><th>Người mua</th><th>Loại</th><th>Số tiền</th><th>Cổng</th><th>Mã TT</th><th>Trạng thái</th><th>Ngày</th><th></th></tr>';
     (d.items || []).forEach(function (o) {
-      h += '<tr><td class="mono">' + esc(o.id) + '</td><td>' + esc(o.email) + '</td><td>' + esc(labelOf({ article: 'Mua bài viết', wallet_topup: 'Nạp ví', category: 'Mở danh mục', site: 'Gói toàn trang', daypass: 'Vé ngày' }, o.type)) + '</td><td>' + vnd(o.amount) + '</td><td>' + esc(labelOf({ wallet: 'Ví', sepay: 'SePay', momo: 'MoMo', zalopay: 'ZaloPay', vnpay: 'VNPay', stub: 'Giả lập' }, o.payment_provider)) + '</td><td>' + esc(labelOf({ paid: 'Đã thanh toán', pending: 'Chờ thanh toán', failed: 'Thất bại', refunded: 'Đã hoàn tiền' }, o.status)) + '</td><td>' + new Date(o.created_at).toLocaleString('vi-VN') + '</td></tr>';
+      h += '<tr><td class="mono">' + esc(o.id) + '</td><td>' + esc(o.email) + '</td><td>' + esc(labelOf({ article: 'Mua bài viết', wallet_topup: 'Nạp ví', category: 'Mở danh mục', site: 'Gói toàn trang', daypass: 'Vé ngày' }, o.type)) + '</td><td>' + vnd(o.amount) + '</td><td>' + esc(labelOf({ wallet: 'Ví', sepay: 'SePay', momo: 'MoMo', zalopay: 'ZaloPay', vnpay: 'VNPay', stub: 'Giả lập' }, o.payment_provider)) + '</td><td class="mono">' + esc(o.payment_code || '—') + '</td><td>' + esc(labelOf({ paid: 'Đã thanh toán', pending: 'Chờ thanh toán', failed: 'Thất bại', refunded: 'Đã hoàn tiền' }, o.status)) + '</td><td>' + new Date(o.created_at).toLocaleString('vi-VN') + '</td><td>'
+        + (o.payment_provider === 'sepay' && o.status === 'pending' ? '<button class="btn secondary small" onclick="confirmSepayOrder(\\'' + o.id + '\\')">Đã nhận tiền</button>' : '')
+        + '</td></tr>';
     });
     h += '</table>';
     document.getElementById('orderTable').innerHTML = h || '<p>Chưa có đơn hàng.</p>';
+  });
+}
+function confirmSepayOrder(id) {
+  confirmModal('Đã nhận được tiền chuyển khoản SePay cho đơn này? Đơn sẽ được mở khóa ngay.', 'Đã nhận tiền', function () {
+    api('/api/admin/orders/' + id + '/confirm-paid', { method: 'POST' }).then(function (d) {
+      if (!d.ok) { toast(d.error || 'Xác nhận không thành công.'); return; }
+      toast('Đã xác nhận thanh toán, đơn đã mở khóa.'); loadOrders();
+    });
+  });
+}
+function sepaySecretRow(key, label) {
+  var v = S.settings[key] || '';
+  var masked = v ? 'Đã lưu: ••••••••' + (v.length > 4 && v !== '••••••••' ? v.slice(-4) : '') : 'Chưa có';
+  return '<div class="field"><label>' + label + '</label><input type="password" id="set-' + key + '" placeholder="Nhập khóa mới (để trống = giữ nguyên)" autocomplete="off"><div class="meta">' + masked + '</div></div>';
+}
+function loadSepay() {
+  loadSettings().then(function () {
+    var s = S.settings;
+    // The webhook lives on the customer worker; this URL stays valid even
+    // after a custom domain is attached to the reader site.
+    document.getElementById('sepayWebhookUrl').textContent = 'Webhook URL (dán vào my.sepay.vn → Webhooks): https://shop-trick-new.synqpe.workers.dev/api/webhooks/sepay';
+    document.getElementById('sepayForm').innerHTML =
+      '<label style="display:block;margin:8px 0"><input type="checkbox" id="set-sepay_enabled" ' + (s.sepay_enabled === '1' ? 'checked' : '') + '> Bật cổng SePay</label>'
+      + '<div class="grid2"><div class="field"><label>Số tài khoản nhận tiền</label><input id="set-sepay_bank_account" value="' + esc(s.sepay_bank_account || '') + '" placeholder="VD: 1017588888"></div>'
+      + '<div class="field"><label>Ngân hàng (VD: Vietcombank, VCB, 970436)</label><input id="set-sepay_bank" value="' + esc(s.sepay_bank || '') + '"></div>'
+      + '<div class="field"><label>Tên chủ tài khoản (hiện trên mã QR)</label><input id="set-sepay_account_holder" value="' + esc(s.sepay_account_holder || '') + '"></div>'
+      + '<div class="field"><label>Tiền tố mã thanh toán (2–6 ký tự, VD: STN)</label><input id="set-sepay_payment_prefix" value="' + esc(s.sepay_payment_prefix || 'STN') + '"></div></div>'
+      + '<div class="grid2">' + sepaySecretRow('sepay_webhook_secret', 'Webhook secret (HMAC-SHA256 — tạo trong my.sepay.vn)') + sepaySecretRow('sepay_webhook_api_key', 'Webhook API key (nếu dùng xác thực API Key)') + '</div>'
+      + '<p class="meta">Trên my.sepay.vn tạo webhook: sự kiện <b>Có tiền vào</b>, URL ở trên, tài khoản đúng số tài khoản nhận tiền, bộ lọc tiền tố đúng tiền tố mã thanh toán, xác thực <b>HMAC-SHA256</b> (dán secret vào đây) hoặc <b>API Key</b> (dán key vào đây), định dạng dữ liệu <b>JSON</b>. Dùng nút <b>Gửi thử</b> trên SePay để kiểm tra webhook đã tới web chưa — lần gửi thử sẽ hiện trong nhật ký bên dưới. Lưu ý: webhook SePay không hỗ trợ tài khoản chỉ dùng QR tĩnh NAPAS.</p>';
+    api('/api/admin/sepay-webhooks').then(function (d) {
+      var h = '<h3>Nhật ký webhook SePay (20 lần gần nhất)</h3>';
+      if (d.ok && (d.items || []).length) {
+        h += '<table><tr><th>Mã giao dịch</th><th>Thời gian</th><th>Đơn</th><th>Trạng thái</th><th>Ghi chú</th></tr>';
+        d.items.forEach(function (w) { h += '<tr><td class="mono">' + esc(w.id) + '</td><td>' + esc(w.received_at) + '</td><td class="mono">' + esc(w.matched_order_id || '—') + '</td><td>' + esc(w.status) + '</td><td>' + esc(w.note || '') + '</td></tr>'; });
+        h += '</table>';
+      } else h += '<p class="meta">Chưa có webhook nào.</p>';
+      document.getElementById('sepayLog').innerHTML = h;
+    });
+  });
+}
+function saveSepay() {
+  var out = {};
+  out.sepay_enabled = document.getElementById('set-sepay_enabled').checked ? '1' : '0';
+  ['sepay_bank_account', 'sepay_bank', 'sepay_account_holder', 'sepay_payment_prefix'].forEach(function (k) { var el = document.getElementById('set-' + k); if (el) out[k] = el.value; });
+  ['sepay_webhook_secret', 'sepay_webhook_api_key'].forEach(function (k) { var el = document.getElementById('set-' + k); if (el && el.value) out[k] = el.value; });
+  api('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ settings: out }) }).then(function (d) {
+    if (!d.ok) { toast(d.error || 'Lưu không thành công.'); return; }
+    toast('Đã lưu cài đặt SePay. Trang khách nhận cấu hình mới trong tối đa 30 giây.'); loadSettings().then(loadSepay);
   });
 }
 function loadApiKeys() {

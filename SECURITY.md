@@ -38,17 +38,27 @@
 
 ## Còn là stub — chưa được phép bán thật
 
-1. **Nạp ví (`POST /api/wallet/topup`) là stub.** Nó cộng số dư mẫu mà
-   không trừ tiền thật, chỉ để chạy thử toàn bộ luồng mua. Trước khi bán
-   thật, endpoint này phải được thay bằng xác nhận qua **webhook SePay /
-   MoMo / ZaloPay / VNPay** (đơn `pending` → `paid` chỉ khi webhook xác
-   minh chữ ký thành công).
-2. **Mua qua cổng ngoài ví (`sepay` / `momo` / `zalopay` / `vnpay`) cũng là
-   stub.** Hiện chỉ tạo đơn `pending` và trả thông báo rõ ràng cho người
-   dùng; chưa tạo QR/link thanh toán thật, chưa có webhook, chưa có đối soát
-   tự động. Cần khóa merchant thật (lưu bằng **Workers secrets / Secrets
-   Store**, tuyệt đối không commit vào repo) và code xác minh chữ ký webhook
-   cho từng cổng, chống gọi trùng (idempotency theo `provider_ref`).
+1. **SePay đã chạy thật (từ 2026-12-02).** Mua bài/danh mục/gói/vé ngày và
+   nạp ví qua SePay tạo mã VietQR thật (`qr.sepay.vn`, `des` = mã thanh toán
+   `STN…`); tiền về tài khoản ngân hàng đã cấu hình trong admin, webhook
+   `POST /api/webhooks/sepay` xác minh **HMAC-SHA256** (`X-SePay-Signature`,
+   `X-SePay-Timestamp`, ký `{timestamp}.{raw_body}`) hoặc **API Key**
+   (`Authorization: Apikey …`), rồi mới đổi đơn `pending` → `paid` và tạo
+   quyền đọc / cộng ví. Chống gọi trùng 2 lớp: dedupe theo mã giao dịch
+   SePay (`sepay_webhooks.id`, `INSERT OR IGNORE`) + `UPDATE … WHERE
+   status = 'pending'` khi hoàn tất đơn. Webhook sai chữ ký → 401; sai tiền
+   / sai mã / sai tài khoản → ghi nhật ký, không mở khóa (admin xác nhận
+   tay bằng nút "Đã nhận tiền" trong mục Đơn hàng nếu đã kiểm tra sao kê).
+   Khóa bí mật SePay chỉ lưu trong bảng `settings` (D1), chỉ phiên đăng
+   nhập mật khẩu quản trị mới đọc/ghi được (API key chỉ thấy `••••••••` và
+   bị chặn 403 khi PUT) — không commit vào repo. Cần cấu hình trong admin:
+   bật cổng, số tài khoản, ngân hàng, tiền tố mã, secret/key; tạo webhook
+   trên my.sepay.vn (sự kiện "Có tiền vào", định dạng JSON). Lưu ý: webhook
+   SePay không hỗ trợ tài khoản chỉ dùng QR tĩnh NAPAS.
+2. **Nạp ví khi SePay chưa cấu hình vẫn là stub** (cộng số dư mẫu, chỉ để
+   chạy thử). **MoMo / ZaloPay / VNPay vẫn là stub**: chỉ tạo đơn `pending`
+   và trả thông báo rõ ràng; chưa tạo QR/link thật, chưa có webhook, chưa
+   có đối soát tự động.
 3. **Ảnh bài viết:** bản này dùng khối màu + chữ thay ảnh thật (đúng quy tắc
    "không ảnh AI, không ảnh stock"). Bản production nên đưa ảnh nguồn thật
    lên **R2** và phục vụ qua link có thời hạn / chống hotlink.
@@ -122,7 +132,7 @@
 
 ## Checklist trước ngày bán chính thức
 
-- [ ] Thay stub nạp ví + stub cổng thanh toán bằng webhook thật (SePay trước).
+- [x] Thay stub nạp ví + stub cổng thanh toán bằng webhook thật (SePay xong 2026-12-02; còn MoMo/ZaloPay/VNPay).
 - [ ] Lưu mọi khóa merchant bằng Workers secrets; quét lại repo, chắc chắn
       không có khóa/mật khẩu nào được commit.
 - [ ] Gắn tên miền riêng + HTTPS bắt buộc; bật WAF / Rate Limiting / Turnstile.

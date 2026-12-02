@@ -1,11 +1,15 @@
 // Smoke test for Shop Trick New workers using node:sqlite as a D1 stand-in.
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
+import { createHmac } from 'node:crypto';
 import customer from './worker-customer.js';
 import admin from './worker-admin.js';
 
 const db = new DatabaseSync(':memory:');
 db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'));
+// SePay test config, seeded before the first request so the 30s settings
+// cache picks it up (real VietQR flow with test secrets — no real money).
+db.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('sepay_enabled', '1', '2026-12-02T00:00:00Z'), ('sepay_bank_account', '1017588888', '2026-12-02T00:00:00Z'), ('sepay_bank', 'Vietcombank', '2026-12-02T00:00:00Z'), ('sepay_account_holder', 'SHOP TRICK NEW', '2026-12-02T00:00:00Z'), ('sepay_payment_prefix', 'STN', '2026-12-02T00:00:00Z'), ('sepay_webhook_secret', 'test-sepay-secret-20261202', '2026-12-02T00:00:00Z'), ('sepay_webhook_api_key', 'test-sepay-apikey-20261202', '2026-12-02T00:00:00Z')").run();
 
 class Stmt {
   constructor(d1, sql) { this.d1 = d1; this.sql = sql; this.params = []; }
@@ -56,6 +60,8 @@ check('featured article present', (r.data.items || []).some(a => a.is_featured))
 check('exactly 3 recommended in seed', (r.data.items || []).filter(a => a.is_recommended).length === 3);
 r = await call(customer, 'GET', '/api/settings/public');
 check('public settings prices', r.status === 200 && r.data.settings.priceArticleRegular === 5000 && r.data.settings.priceSiteMonth === 99000);
+check('public settings say SePay configured', r.data.settings.sepayConfigured === true && r.data.settings.sepayBankAccount === '1017588888', JSON.stringify(r.data.settings));
+check('public settings never leak SePay secrets', r.data.settings.sepay_webhook_secret === undefined && r.data.settings.sepay_webhook_api_key === undefined && r.data.settings.sepay_api_token === undefined, JSON.stringify(r.data.settings));
 
 // 2. paywall: anonymous gets excerpt only (~20%), locked flag, offers with expiry
 r = await call(customer, 'GET', '/api/articles/' + SLUG + '?lang=vi');
@@ -174,7 +180,7 @@ const entCount = db.prepare("SELECT COUNT(*) AS n FROM entitlements WHERE user_i
 check('no duplicate entitlement created', entCount.n === 1, 'n=' + entCount.n);
 const ordersBefore = db.prepare("SELECT COUNT(*) AS n FROM orders WHERE user_id=? AND scope='article' AND scope_id='art-02'").get(u2.id).n;
 r = await call(customer, 'POST', '/api/unlock', { scope: 'article', scope_id: 'art-02', payment_method: 'sepay' }, c2);
-check('re-buy via gateway stub also returns already_unlocked', r.status === 200 && r.data.ok && r.data.already_unlocked === true, JSON.stringify(r.data));
+check('re-buy via gateway also returns already_unlocked', r.status === 200 && r.data.ok && r.data.already_unlocked === true, JSON.stringify(r.data));
 const ordersAfter = db.prepare("SELECT COUNT(*) AS n FROM orders WHERE user_id=? AND scope='article' AND scope_id='art-02'").get(u2.id).n;
 check('re-buy via gateway creates no pending order', ordersAfter === ordersBefore, 'before=' + ordersBefore + ' after=' + ordersAfter);
 r = await call(customer, 'GET', '/');
@@ -296,6 +302,79 @@ check('latest grid rendered from the same response', custSrc13.includes('d.items
 check('loading state shown on switch', custSrc13.includes('Đang tải bài viết'));
 check('list thumbnails use w=800', custSrc13.includes("a.image_url.replace('w=1200', 'w=800')"));
 check('settings cache present', custSrc13.includes('settingsCache') && custSrc13.includes('Date.now() - settingsCache.at < 30000'));
+
+// 14. SePay: real VietQR + webhook (test config seeded at the top)
+r = await call(customer, 'POST', '/api/auth/register', { email: 'sepay@test.vn', password: 'matkhau123', display_name: 'SePay' });
+const sCookie = cookieFrom(r.setCookie, 'stn_session');
+r = await call(customer, 'POST', '/api/unlock', { scope: 'article', scope_id: 'art-03', payment_method: 'sepay', lang: 'vi' }, sCookie);
+check('sepay unlock returns QR + payment code', r.data.ok && r.data.requires_payment && r.data.qr_url && r.data.qr_url.includes('qr.sepay.vn/img?') && r.data.qr_url.includes('acc=1017588888') && r.data.qr_url.includes('des=' + r.data.payment_code), JSON.stringify(r.data));
+const payCode = r.data.payment_code;
+check('payment code format STN + date + digits', /^STN\d{10}$/.test(payCode), payCode);
+const sOrderId = r.data.order_id;
+const sOrder = db.prepare('SELECT * FROM orders WHERE id=?').get(sOrderId);
+check('sepay order pending with payment code', sOrder && sOrder.status === 'pending' && sOrder.payment_code === payCode, JSON.stringify(sOrder));
+function sepayPayload(id, code, amount, extra) { return { id, gateway: 'Vietcombank', transactionDate: '2026-12-02 12:00:00', accountNumber: '1017588888', subAccount: '', code, content: code + ' chuyen tien', transferType: 'in', description: 'NGUYEN VAN A chuyen tien', transferAmount: amount, accumulated: 100000000, referenceCode: 'FT261202000001', ...(extra || {}) }; }
+function signSepay(payload) { const ts = String(Math.floor(Date.now() / 1000)); const raw = JSON.stringify(payload); const sig = 'sha256=' + createHmac('sha256', 'test-sepay-secret-20261202').update(ts + '.' + raw).digest('hex'); return { headers: { 'X-SePay-Signature': sig, 'X-SePay-Timestamp': ts } }; }
+// bad signature -> 401, order stays pending
+let p1 = sepayPayload(900001, payCode, 5000);
+let s1 = signSepay(p1);
+r = await call(customer, 'POST', '/api/webhooks/sepay', p1, null, { 'X-SePay-Signature': 'sha256=deadbeef', 'X-SePay-Timestamp': s1.headers['X-SePay-Timestamp'] });
+check('webhook with bad signature is rejected', r.status === 401, r.status + ' ' + r.text);
+check('order still pending after bad webhook', db.prepare('SELECT status FROM orders WHERE id=?').get(sOrderId).status === 'pending');
+// valid HMAC webhook -> paid + entitlement
+r = await call(customer, 'POST', '/api/webhooks/sepay', p1, null, s1.headers);
+check('webhook with valid HMAC is accepted', r.status === 200 && r.data.success === true, r.status + ' ' + r.text);
+check('order paid after webhook', db.prepare('SELECT status FROM orders WHERE id=?').get(sOrderId).status === 'paid');
+check('entitlement created by webhook', !!db.prepare("SELECT id FROM entitlements WHERE order_id=? AND scope='article' AND scope_id='art-03'").get(sOrderId));
+r = await call(customer, 'GET', '/api/articles/meo-tiet-kiem-dien-mua-nong?lang=vi', null, sCookie);
+check('article unlocked after SePay payment', r.data.unlocked === true && r.data.content.length > 400, 'unlocked=' + r.data.unlocked + ' len=' + (r.data.content || '').length);
+// replay the same transaction id -> 200, no duplicate entitlement
+r = await call(customer, 'POST', '/api/webhooks/sepay', p1, null, s1.headers);
+check('webhook replay is a harmless duplicate', r.status === 200 && r.data.success === true, r.status + ' ' + r.text);
+check('no duplicate entitlement on replay', db.prepare('SELECT COUNT(*) c FROM entitlements WHERE order_id=?').get(sOrderId).c === 1);
+// amount mismatch -> stays pending (new order)
+r = await call(customer, 'POST', '/api/unlock', { scope: 'article', scope_id: 'art-02', payment_method: 'sepay', lang: 'vi' }, sCookie);
+const sOrderId2 = r.data.order_id, payCode2 = r.data.payment_code;
+const p2 = sepayPayload(900002, payCode2, 4999);
+const s2 = signSepay(p2);
+r = await call(customer, 'POST', '/api/webhooks/sepay', p2, null, s2.headers);
+check('amount mismatch does not fulfill', r.status === 200 && db.prepare('SELECT status FROM orders WHERE id=?').get(sOrderId2).status === 'pending', r.status + ' ' + r.text);
+// API-key auth works too
+const p3 = sepayPayload(900003, payCode2, 5000);
+r = await call(customer, 'POST', '/api/webhooks/sepay', p3, null, { Authorization: 'Apikey test-sepay-apikey-20261202' });
+check('webhook with API key auth is accepted', r.status === 200 && r.data.success === true, r.status + ' ' + r.text);
+check('second order paid via API-key webhook', db.prepare('SELECT status FROM orders WHERE id=?').get(sOrderId2).status === 'paid');
+// wallet top-up via SePay -> QR -> webhook credits wallet
+r = await call(customer, 'POST', '/api/wallet/topup', { amount: 100000, payment_method: 'sepay', lang: 'vi' }, sCookie);
+check('sepay top-up returns QR', r.data.ok && r.data.requires_payment && r.data.qr_url && r.data.payment_code, JSON.stringify(r.data));
+const topCode = r.data.payment_code, topOrderId = r.data.order_id;
+const p4 = sepayPayload(900004, topCode, 100000);
+const s4 = signSepay(p4);
+r = await call(customer, 'POST', '/api/webhooks/sepay', p4, null, s4.headers);
+check('top-up webhook accepted', r.status === 200 && r.data.success === true, r.status + ' ' + r.text);
+check('wallet credited by SePay top-up', db.prepare('SELECT wallet_balance FROM users WHERE email=?').get('sepay@test.vn').wallet_balance === 100000);
+// admin: webhook log + manual confirm (session only)
+r = await call(admin, 'GET', '/api/admin/sepay-webhooks', null, adminCookie);
+check('admin webhook log lists deliveries', r.status === 200 && r.data.items.length >= 4 && r.data.items.some(w => w.status === 'paid'), JSON.stringify(r.data.items));
+r = await call(admin, 'POST', '/api/admin/api-keys', { name: 'SePay test', scopes: ['admin:full'] }, adminCookie);
+const sepayTestKey = r.data.key;
+r = await call(admin, 'GET', '/api/admin/settings', null, null, { 'X-API-Key': sepayTestKey });
+check('settings GET via API key masks SePay secrets', r.data.settings.sepay_webhook_secret === '••••••••' && r.data.settings.sepay_webhook_api_key === '••••••••', JSON.stringify(r.data.settings.sepay_webhook_secret));
+r = await call(admin, 'PUT', '/api/admin/settings', { sepay_webhook_secret: 'nope' }, null, { 'X-API-Key': sepayTestKey });
+check('settings PUT of SePay secret via API key is forbidden', r.status === 403, r.status + ' ' + r.text);
+r = await call(customer, 'POST', '/api/unlock', { scope: 'article', scope_id: 'art-01', payment_method: 'sepay', lang: 'vi' }, sCookie);
+const sOrderId3 = r.data.order_id;
+r = await call(admin, 'POST', '/api/admin/orders/' + sOrderId3 + '/confirm-paid', null, null, { 'X-API-Key': sepayTestKey });
+check('manual confirm via API key is forbidden', r.status === 403, r.status + ' ' + r.text);
+r = await call(admin, 'POST', '/api/admin/orders/' + sOrderId3 + '/confirm-paid', null, adminCookie);
+check('manual confirm via session fulfills the order', r.status === 200 && r.data.ok, r.status + ' ' + r.text);
+check('manually confirmed order is paid', db.prepare('SELECT status FROM orders WHERE id=?').get(sOrderId3).status === 'paid');
+check('manual confirm created the entitlement', !!db.prepare("SELECT id FROM entitlements WHERE order_id=? AND scope='article' AND scope_id='art-01'").get(sOrderId3));
+// client JS: SePay button hidden when unconfigured, QR modal + polling present
+const custSrc14 = readFileSync(new URL('./customer/worker.js', import.meta.url), 'utf8');
+check('sepay button gated on configuration', custSrc14.includes('s.sepayConfigured ?'));
+check('qr modal polls order status', custSrc14.includes("api('/api/orders/' + pay.order_id)"));
+check('webhook route registered', custSrc14.includes("path === '/api/webhooks/sepay'"));
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

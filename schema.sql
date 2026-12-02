@@ -133,11 +133,25 @@ CREATE TABLE IF NOT EXISTS orders (
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','paid','expired','refunded','failed')),
   payment_provider TEXT NOT NULL DEFAULT 'wallet',
   provider_ref TEXT NOT NULL DEFAULT '',
+  payment_code TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   paid_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
+CREATE INDEX IF NOT EXISTS idx_orders_payment_code ON orders(payment_code);
+
+-- ---------------------------------------------------------------- SePay webhook log
+-- id = SePay transaction id (INTEGER PRIMARY KEY: INSERT OR IGNORE dedupes
+-- SePay's retries of the same transaction for free).
+CREATE TABLE IF NOT EXISTS sepay_webhooks (
+  id INTEGER PRIMARY KEY,
+  received_at TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  matched_order_id TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'unmatched',
+  note TEXT NOT NULL DEFAULT ''
+);
 
 -- ---------------------------------------------------------------- payments
 CREATE TABLE IF NOT EXISTS payments (
@@ -229,7 +243,16 @@ INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES
   ('popup_show_warning', '1', '2026-12-02T00:00:00Z'),
   ('wallet_min_topup', '20000', '2026-12-02T00:00:00Z'),
   ('recommended_count', '3', '2026-12-02T00:00:00Z'),
-  ('hot_window_hours', '72', '2026-12-02T00:00:00Z');
+  ('hot_window_hours', '72', '2026-12-02T00:00:00Z'),
+  ('sepay_enabled', '0', '2026-12-02T00:00:00Z'),
+  ('sepay_bank_account', '', '2026-12-02T00:00:00Z'),
+  ('sepay_bank', '', '2026-12-02T00:00:00Z'),
+  ('sepay_account_holder', '', '2026-12-02T00:00:00Z'),
+  ('sepay_payment_prefix', 'STN', '2026-12-02T00:00:00Z'),
+  ('sepay_webhook_secret', '', '2026-12-02T00:00:00Z'),
+  ('sepay_webhook_api_key', '', '2026-12-02T00:00:00Z'),
+  ('sepay_api_token', '', '2026-12-02T00:00:00Z'),
+  ('sepay_api_base_url', 'https://userapi.sepay.vn/v2/transactions', '2026-12-02T00:00:00Z');
 
 -- =========================================================== seed: categories
 INSERT OR IGNORE INTO categories (id, slug, name_vi, name_en, sort_order, is_visible, is_system, created_at, updated_at) VALUES
